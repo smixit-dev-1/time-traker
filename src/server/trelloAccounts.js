@@ -1,0 +1,59 @@
+// Trello accounts connected from the admin panel: encrypted storage and credential lookup.
+// Trello credentials live only in the database (Workspaces -> Trello accounts). Nothing is read from .env any more.
+import crypto from 'node:crypto';
+import { TrelloAccount } from './models/index.js';
+
+export const ENV_ACCOUNT = 'env';
+
+const secret = () => crypto.createHash('sha256').update(String(process.env.TRELLO_ENC_KEY || process.env.JWT_SECRET || 'chronos-dev-secret')).digest();
+
+/** AES-256-GCM: "iv.tag.data" (base64). */
+export function seal(text) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', secret(), iv);
+  const data = Buffer.concat([c.update(String(text), 'utf8'), c.final()]);
+  return [iv, c.getAuthTag(), data].map((b) => b.toString('base64')).join('.');
+}
+export function unseal(sealed) {
+  const [iv, tag, data] = String(sealed).split('.').map((x) => Buffer.from(x, 'base64'));
+  const d = crypto.createDecipheriv('aes-256-gcm', secret(), iv);
+  d.setAuthTag(tag);
+  return Buffer.concat([d.update(data), d.final()]).toString('utf8');
+}
+
+export const envCreds = () => null; // kept so callers stay simple: there is no .env account any more
+export const envConfigured = () => false;
+
+const cache = new Map(); // accountId -> { creds, at }
+const TTL = 60 * 1000;
+export const forgetCreds = (id) => (id ? cache.delete(String(id)) : cache.clear());
+
+/** Decrypted { key, token } of a connected account, or null when it does not exist / is switched off. */
+export async function credsOfAccount(accountId) {
+  const id = String(accountId);
+  const hit = cache.get(id);
+  if (hit && Date.now() - hit.at < TTL) return hit.creds;
+  const a = await TrelloAccount.findById(id).select('+key +token active');
+  let creds = null;
+  if (a && a.active) {
+    try { creds = { key: unseal(a.key), token: unseal(a.token) }; } catch { creds = null; }
+  }
+  cache.set(id, { creds, at: Date.now() });
+  return creds;
+}
+
+/** Every credential set the server can use (the .env one first), for things that are not tied to one project. */
+export async function allCreds() {
+  const out = [];
+  const e = envCreds();
+  if (e) out.push({ id: ENV_ACCOUNT, ...e });
+  for (const a of await TrelloAccount.find({ active: true }).select('+key +token')) {
+    try { out.push({ id: String(a._id), key: unseal(a.key), token: unseal(a.token) }); } catch { /* skip an unreadable account */ }
+  }
+  return out;
+}
+
+/** Is at least one Trello account usable (the .env one or a connected one)? */
+export async function anyTrelloConfigured() {
+  return envConfigured() || !!(await TrelloAccount.exists({ active: true }));
+}
