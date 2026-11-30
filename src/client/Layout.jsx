@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { api } from './api';
 import { useAuth, useTheme, useTimer, useTick } from './context';
-import { Avatar, useFetch } from './ui';
+import { Avatar, useFetch, useVisiblePolling } from './ui';
 import { ROLE_LABEL, fmtClock, fmtHM, ago } from './format';
 import TaskDrawer from './TaskDrawer';
 
@@ -41,7 +41,7 @@ function Notifications() {
   const nav = useNavigate();
   const box = useRef();
   const { data, reload } = useFetch(() => api.get('/notifications'), []);
-  useEffect(() => { const i = setInterval(reload, 45000); return () => clearInterval(i); }, [reload]);
+  useVisiblePolling(reload, 120000); // hidden tabs don't poll; returning to the tab refreshes immediately
   useEffect(() => {
     const h = (e) => { if (!box.current?.contains(e.target)) setOpen(false); };
     document.addEventListener('mousedown', h);

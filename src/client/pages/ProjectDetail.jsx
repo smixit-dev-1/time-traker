@@ -288,7 +288,8 @@ export default function ProjectDetail({ id: idProp, embedded = false, syncTick =
   const linkedBoard = proj.data?.trello?.boardId;
   // the Projects page owns the "Sync now" button; reload this project when it finishes a sync
   useEffect(() => { if (syncTick) { proj.reload(); tasksQ.reload(); } }, [syncTick]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Trello-linked project: pull changes made in Trello now, then about once a minute while this page is open and visible.
+  // Trello-linked project: pull changes made in Trello now, then every 2 minutes while this page is open and visible,
+  // and again when you come back to the tab. (The server also skips an auto sync if one ran in the last 30 s.)
   useEffect(() => {
     if (!linkedBoard) return undefined;
     let alive = true;
@@ -301,8 +302,10 @@ export default function ProjectDetail({ id: idProp, embedded = false, syncTick =
       } catch { /* shown through the sync status chip */ }
     };
     run();
-    const i = setInterval(run, 60000);
-    return () => { alive = false; clearInterval(i); };
+    const i = setInterval(run, 120000);
+    const onVisible = () => { if (document.visibilityState === 'visible') run(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { alive = false; clearInterval(i); document.removeEventListener('visibilitychange', onVisible); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linkedBoard, id]);
 

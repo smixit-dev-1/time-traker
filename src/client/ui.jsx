@@ -18,6 +18,40 @@ export function useFetch(fn, deps = []) {
   return { ...state, reload: run, setData: (d) => setState((s) => ({ ...s, data: typeof d === 'function' ? d(s.data) : d })) };
 }
 
+/**
+ * Background refresh that only costs a request while someone can see the page.
+ * - Calls `fn` every `ms` while the tab is visible; a hidden/minimised tab makes no calls.
+ * - Calls `fn` once when the tab becomes visible / the window regains focus / the network comes back,
+ *   so returning to the app always shows fresh data. Back-to-back triggers within `minGap` ms collapse into one.
+ * Does NOT call on mount — callers already load their data on mount.
+ */
+export function useVisiblePolling(fn, ms, { enabled = true, minGap = 5000 } = {}) {
+  const ref = useRef(fn);
+  ref.current = fn;
+  useEffect(() => {
+    if (!enabled) return undefined;
+    let last = Date.now(); // the caller's own mount load just ran
+    const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
+    const fire = (force) => {
+      if (!visible()) return;
+      if (!force && Date.now() - last < minGap) return;
+      last = Date.now();
+      ref.current();
+    };
+    const i = setInterval(() => fire(true), ms);
+    const onReturn = () => fire(false);
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
+    window.addEventListener('online', onReturn);
+    return () => {
+      clearInterval(i);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
+      window.removeEventListener('online', onReturn);
+    };
+  }, [ms, enabled, minGap]);
+}
+
 /* ------------------------------------------------ small pieces */
 const initials = (n = '?') => n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
 

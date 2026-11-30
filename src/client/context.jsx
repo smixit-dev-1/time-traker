@@ -4,7 +4,7 @@ import { invalidateTaskCache } from './taskCache';
 import { CheckCircle2, AlertTriangle, Info, XCircle, PauseCircle } from 'lucide-react';
 import { api, tokenStore } from './api';
 import { fmtHM } from './format';
-import { Modal } from './ui';
+import { Modal, useVisiblePolling } from './ui';
 
 /* ---------------------------------------------------------------- theme */
 const ThemeCtx = createContext();
@@ -131,11 +131,10 @@ export function TimerProvider({ children }) {
   useEffect(() => {
     if (!user) { setSessions([]); return undefined; }
     sync();
-    const i = setInterval(sync, 30000); // picks up changes made from another device
-    window.addEventListener('focus', sync);
-    window.addEventListener('online', sync);
-    return () => { clearInterval(i); window.removeEventListener('focus', sync); window.removeEventListener('online', sync); };
   }, [user?.id, sync]);
+  // Picks up changes made from another device. The clock ticks locally, and start/pause/stop return fresh state,
+  // so this only needs to be occasional; hidden tabs skip it and returning to the tab refreshes immediately.
+  useVisiblePolling(sync, 120000, { enabled: !!user });
 
   const run = useCallback(async (fn) => {
     setBusy(true);
