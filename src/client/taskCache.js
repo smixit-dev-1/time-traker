@@ -19,7 +19,7 @@ export function setCachedTask(id, data) {
 export function prefetchTask(id) {
   const k = key(id);
   const c = cache.get(k);
-  if ((c && Date.now() - c.at < 5000) || inflight.has(k)) return;
+  if ((c && Date.now() - c.at < 60000) || inflight.has(k)) return; // fresh for 60 s; opening a task always refetches
   const e = epoch;
   inflight.set(k, api.get(`/tasks/${id}`).then((d) => { if (e === epoch) setCachedTask(id, d); }).catch(() => {}).finally(() => inflight.delete(k)));
 }

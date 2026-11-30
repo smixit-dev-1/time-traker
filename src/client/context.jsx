@@ -4,7 +4,7 @@ import { invalidateTaskCache } from './taskCache';
 import { CheckCircle2, AlertTriangle, Info, XCircle, PauseCircle } from 'lucide-react';
 import { api, tokenStore } from './api';
 import { fmtHM } from './format';
-import { Modal, useVisiblePolling } from './ui';
+import { Modal, useOnPathChange, useRefreshOnReturn } from './ui';
 
 /* ---------------------------------------------------------------- theme */
 const ThemeCtx = createContext();
@@ -132,9 +132,10 @@ export function TimerProvider({ children }) {
     if (!user) { setSessions([]); return undefined; }
     sync();
   }, [user?.id, sync]);
-  // Picks up changes made from another device. The clock ticks locally, and start/pause/stop return fresh state,
-  // so this only needs to be occasional; hidden tabs skip it and returning to the tab refreshes immediately.
-  useVisiblePolling(sync, 120000, { enabled: !!user });
+  // No polling: the clock ticks locally and start/pause/stop/discard return fresh state. Changes made from another
+  // device are picked up when the user moves to another page or comes back after being away (≥5 min).
+  useOnPathChange(sync, !!user);
+  useRefreshOnReturn(sync, { enabled: !!user });
 
   const run = useCallback(async (fn) => {
     setBusy(true);

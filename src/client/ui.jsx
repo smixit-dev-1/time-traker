@@ -1,4 +1,5 @@
 import { Children, isValidElement, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { X, Inbox, Check, Eye, EyeOff } from 'lucide-react';
 import { STATUS, PRIORITY, PROJECT_STATUS, APPROVAL } from './format';
 
@@ -19,37 +20,51 @@ export function useFetch(fn, deps = []) {
 }
 
 /**
- * Background refresh that only costs a request while someone can see the page.
- * - Calls `fn` every `ms` while the tab is visible; a hidden/minimised tab makes no calls.
- * - Calls `fn` once when the tab becomes visible / the window regains focus / the network comes back,
- *   so returning to the app always shows fresh data. Back-to-back triggers within `minGap` ms collapse into one.
+ * Refreshes when the user comes back after being away — never on a timer, so an idle open tab costs nothing.
+ * - "Away" starts when the tab is hidden or the window loses focus. On return, `fn` runs only if the user was
+ *   away for at least `awayMs` (default 5 min); quick switches (e.g. clicking into DevTools and back) cost nothing.
+ * - Also runs `fn` when the network comes back (`online`).
  * Does NOT call on mount — callers already load their data on mount.
  */
-export function useVisiblePolling(fn, ms, { enabled = true, minGap = 5000 } = {}) {
+export function useRefreshOnReturn(fn, { enabled = true, awayMs = 5 * 60 * 1000 } = {}) {
   const ref = useRef(fn);
   ref.current = fn;
   useEffect(() => {
     if (!enabled) return undefined;
-    let last = Date.now(); // the caller's own mount load just ran
-    const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
-    const fire = (force) => {
-      if (!visible()) return;
-      if (!force && Date.now() - last < minGap) return;
-      last = Date.now();
-      ref.current();
+    let awaySince = null;
+    const leave = () => { if (awaySince === null) awaySince = Date.now(); };
+    const back = () => {
+      if (awaySince === null) return;
+      const away = Date.now() - awaySince;
+      awaySince = null;
+      if (away >= awayMs) ref.current();
     };
-    const i = setInterval(() => fire(true), ms);
-    const onReturn = () => fire(false);
-    document.addEventListener('visibilitychange', onReturn);
-    window.addEventListener('focus', onReturn);
-    window.addEventListener('online', onReturn);
+    const onVisibility = () => (document.visibilityState === 'hidden' ? leave() : back());
+    const onOnline = () => ref.current();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', leave);
+    window.addEventListener('focus', back);
+    window.addEventListener('online', onOnline);
     return () => {
-      clearInterval(i);
-      document.removeEventListener('visibilitychange', onReturn);
-      window.removeEventListener('focus', onReturn);
-      window.removeEventListener('online', onReturn);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', leave);
+      window.removeEventListener('focus', back);
+      window.removeEventListener('online', onOnline);
     };
-  }, [ms, enabled, minGap]);
+  }, [enabled, awayMs]);
+}
+
+/** Runs `fn` when the user moves to another page (pathname change). Skips the first render — callers load on mount. */
+export function useOnPathChange(fn, enabled = true) {
+  const { pathname } = useLocation();
+  const ref = useRef(fn);
+  ref.current = fn;
+  const prev = useRef(pathname);
+  useEffect(() => {
+    if (prev.current === pathname) return;
+    prev.current = pathname;
+    if (enabled) ref.current();
+  }, [pathname, enabled]);
 }
 
 /* ------------------------------------------------ small pieces */
