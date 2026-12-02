@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Check, Plus, Trash2, X, Clock, MessageSquare, History, ChevronRight, Info, PenLine, Pencil, ExternalLink, FileText } from 'lucide-react';
 import { api } from './api';
@@ -355,6 +355,20 @@ function CopyCardNumberModal({ task, onClose }) {
   );
 }
 
+/** A one-line-looking text box that wraps long text and grows to fit it, so a long point is shown in full.
+ *  Enter never inserts a newline (points are single lines); pass onEnter to handle it. */
+function GrowText({ onEnter, onKeyDown, onInput, style, ...rest }) {
+  const ref = useRef(null);
+  const fit = () => { const el = ref.current; if (!el) return; el.style.height = 'auto'; el.style.height = `${el.scrollHeight + 2}px`; };
+  useLayoutEffect(fit);
+  return (
+    <textarea ref={ref} rows={1} className="input sm" {...rest}
+      style={{ flex: 1, resize: 'none', overflow: 'hidden', lineHeight: 1.45, ...style }}
+      onInput={(e) => { fit(); onInput?.(e); }}
+      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onEnter?.(e); } onKeyDown?.(e); }} />
+  );
+}
+
 /** Bullet points under a subtask. They are listed under "Work Scope" in the Trello description of the main ticket. */
 function PointsEditor({ points, disabled, onChange }) {
   const confirm = useConfirm();
@@ -385,33 +399,33 @@ function PointsEditor({ points, disabled, onChange }) {
         const sub = lvl(pt) === 1;
         return (
           <div key={`${i}-${pt}`} className="stack" style={{ gap: 6 }}>
-            <div className="row" style={{ gap: 8, marginLeft: sub ? 28 : 0 }}>
-              <span aria-hidden="true">{sub ? '◦' : '•'}</span>
-              <input className="input sm" style={{ flex: 1 }} defaultValue={pt.trim()} disabled={disabled} maxLength={300} aria-label={`${sub ? 'Sub-point' : 'Point'} ${i + 1}`}
+            <div className="row" style={{ gap: 8, marginLeft: sub ? 28 : 0, alignItems: 'flex-start' }}>
+              <span aria-hidden="true" style={{ paddingTop: 6 }}>{sub ? '◦' : '•'}</span>
+              <GrowText defaultValue={pt.trim()} disabled={disabled} maxLength={300} aria-label={`${sub ? 'Sub-point' : 'Point'} ${i + 1}`}
                 onBlur={async (e) => {
-                  const el = e.target; const t = el.value.trim();
+                  const el = e.target; const t = el.value.replace(/\s+/g, ' ').trim();
                   if (t === pt.trim()) return;
                   if (!t) { if (!(await askRemove(i))) el.value = pt.trim(); return; }
                   onChange(list.map((x, j) => (j === i ? (sub ? `  ${t}` : t) : x))); }}
-                onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} />
+                onEnter={(e) => e.currentTarget.blur()} />
               {!disabled && !sub && <button type="button" className="btn ghost sm" onClick={() => { setSubFor(subFor === i ? null : i); setSubDraft(''); }} title="Add a sub-point under this point. To remove a point, clear its text."><Plus size={13} /> Sub-point</button>}
               {!disabled && <button type="button" className="btn ghost icon sm" onClick={() => askRemove(i)} aria-label={sub ? 'Remove sub-point' : 'Remove point'} title={sub ? 'Remove sub-point' : 'Remove point (and its sub-points)'}><X size={14} /></button>}
             </div>
             {subFor === i && !disabled && (
-              <div className="row" style={{ gap: 8, marginLeft: 28 }}>
-                <span aria-hidden="true" className="faint">◦</span>
-                <input className="input sm" style={{ flex: 1 }} autoFocus placeholder="Add a sub-point and press Enter…" value={subDraft} maxLength={300}
-                  onChange={(e) => setSubDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') addSub(); if (e.key === 'Escape') setSubFor(null); }} onBlur={() => { addSub(); setSubFor(null); }} />
+              <div className="row" style={{ gap: 8, marginLeft: 28, alignItems: 'flex-start' }}>
+                <span aria-hidden="true" className="faint" style={{ paddingTop: 6 }}>◦</span>
+                <GrowText autoFocus placeholder="Add a sub-point and press Enter…" value={subDraft} maxLength={300}
+                  onChange={(e) => setSubDraft(e.target.value.replace(/\n/g, ' '))} onEnter={addSub} onKeyDown={(e) => { if (e.key === 'Escape') setSubFor(null); }} onBlur={() => { addSub(); setSubFor(null); }} />
               </div>
             )}
           </div>
         );
       })}
       {!disabled && (
-        <div className="row" style={{ gap: 8 }}>
-          <span aria-hidden="true" className="faint">•</span>
-          <input className="input sm" style={{ flex: 1 }} placeholder="Add a point and press Enter…" value={draft} maxLength={300}
-            onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add()} onBlur={add} />
+        <div className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
+          <span aria-hidden="true" className="faint" style={{ paddingTop: 6 }}>•</span>
+          <GrowText placeholder="Add a point and press Enter…" value={draft} maxLength={300}
+            onChange={(e) => setDraft(e.target.value.replace(/\n/g, ' '))} onEnter={add} onBlur={add} />
         </div>
       )}
       {disabled && list.length === 0 && <div className="faint small">No points yet.</div>}
