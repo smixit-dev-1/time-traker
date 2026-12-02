@@ -7,7 +7,7 @@ import {
 } from '../util.js';
 import { parseSheet, resolveRows, buildTemplate, scopeName, MAX_ROWS as MAX_IMPORT_ROWS } from '../taskImport.js';
 import { requireRole } from '../util.js';
-import { pushTask, createCardFor, archiveCardFor, isLinked, buildCardDescription } from '../trelloSync.js';
+import { pushTask, createCardFor, isLinked, buildCardDescription } from '../trelloSync.js';
 import { tUploadAttachment, tAddComment, tPut, tDel, withProjectTrello } from '../trello.js';
 
 export const tasks = Router();
@@ -494,8 +494,9 @@ tasks.get('/:id', async (req, res) => {
     ownsParentOf(req.user, task),
     // The card's own Trello history (joined / left, moves, due date, files, labels) sits in the same Activity list, newest first.
     task.parent ? [] : TrelloActivity.find({ task: task._id }).sort({ at: -1 }).limit(60).lean(),
-    // What the Trello card shows (description + Work Scope), so the ticket here reads exactly the same
-    !task.parent && task.trello?.kind === 'card' && !task.chronosOnly ? buildCardDescription(task) : null,
+    // What the Trello card shows (description + Work Scope), so the ticket here reads exactly the same.
+    // An internal ticket (no Trello card) gets the same Work Scope view, for display only: nothing is written or sent to Trello.
+    task.parent ? null : task.trello?.kind === 'card' && !task.chronosOnly ? buildCardDescription(task) : buildCardDescription(task, { internal: true }),
   ]);
   const estimateDerived = AUTO_ESTIMATE_FROM_SUBTASKS && !task.parent && !!hasEstimatedKids && !task.estimateManual;
   const estimateHistory = task.parent ? [] : estimateHistoryDocs.map((a) => a.toJSON());
@@ -746,8 +747,11 @@ tasks.post('/:id/add-to-trello', async (req, res) => {
   res.json((await attachTotals([fresh]))[0]);
 });
 
+// Only a work scope item (subtask) can be deleted. Tickets are never deleted, internal or Trello-linked: mark one Cancelled instead.
+// Deleting a work scope item never deletes or archives anything in Trello: it only rewrites the Work Scope in the parent card's description.
 tasks.delete('/:id', async (req, res) => {
   const { task, project } = await loadTask(req, false);
+  if (!task.parent) throw forbidden('Tickets cannot be deleted. Mark it Cancelled instead.');
   const assignedToMe = req.user.role !== 'viewer' && (sameId(task.assignee, req.user) || (task.collaborators || []).some((c) => sameId(c, req.user)) || (await ownsParentOf(req.user, task)));
   if (!canCoordinate(req.user, project) && !assignedToMe) throw forbidden();
   const ids = [task._id, ...(await Task.find({ parent: task._id }).distinct('_id'))];
@@ -756,12 +760,9 @@ tasks.delete('/:id', async (req, res) => {
   await TimerSession.deleteMany({ task: { $in: ids } });
   await Comment.deleteMany({ task: { $in: ids } });
   await Task.deleteMany({ _id: { $in: ids } });
-  if (task.trello?.kind === 'card') await archiveCardFor(task, project); // the Trello card is archived, not destroyed
-  if (task.parent) {
-    await syncParentEstimate(task.parent, req.user, project._id);
-    await syncParentCompletion(task.parent, req.user, project);
-    await syncWorkScope(task.parent, project);
-  }
+  await syncParentEstimate(task.parent, req.user, project._id);
+  await syncParentCompletion(task.parent, req.user, project);
+  await syncWorkScope(task.parent, project); // Trello: the parent card's description is updated, nothing else
   await audit(req.user, 'task.delete', 'Task', task, `Deleted "${task.title}"`, { project: project._id });
   res.json({ ok: true });
 });

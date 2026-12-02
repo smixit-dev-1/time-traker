@@ -1,8 +1,9 @@
 // Two-way sync between a Trello board and a Chronos project.
 //  Trello -> Chronos : pullBoard()      (import, "Sync now", periodic refresh)
-//  Chronos -> Trello : pushTask(), createCardFor(), archiveCardFor()
+//  Chronos -> Trello : pushTask(), createCardFor()   (never deletes or archives a card or list in Trello)
 // Mapping: board = project, list = stage, card = task, label = label (subtasks are Chronos-only and never synced),
-//          due date = deadline, "due complete"/archived = completed/cancelled, card member = assignee.
+//          due date = deadline, "due complete" = completed, card member = assignee. A card archived IN TRELLO shows as cancelled here;
+//          cancelling here does not archive the card.
 // Loop protection: after every push we store the card's new dateLastActivity, so the next pull does not treat our own change as a Trello edit.
 import { Project, Task, User, Comment, TrelloActivity } from './models/index.js';
 import { tGet, tPut, tPost, parseBoardRef, fetchAllCards, trelloConfigured, BOARD_PARAMS, withProjectTrello, withTrelloAccount } from './trello.js';
@@ -139,10 +140,15 @@ export async function importWorkScope(task, card, project) {
   return changed;
 }
 
-export async function buildCardDescription(task) {
+/**
+ * `internal: true` is for a ticket that is not on a Trello card: the result is only shown in the app (never sent anywhere).
+ * Its description is kept exactly as typed (nothing is cut at a "Work Scope" line, since no generated list was ever appended),
+ * and with no subtasks it returns null, so the plain description is shown as before.
+ */
+export async function buildCardDescription(task, { internal = false } = {}) {
   const subs = await Task.find({ parent: task._id, status: { $ne: 'cancelled' } }).sort({ order: 1, createdAt: 1 }).select('title points');
-  const base = stripWorkScope(task.description || '');
-  if (!subs.length) return base;
+  const base = internal ? String(task.description || '').replace(/\s+$/, '') : stripWorkScope(task.description || '');
+  if (!subs.length) return internal ? null : base;
   const lines = subs.map((st, i) => [`${i + 1}. ${st.title}`, ...(st.points || []).map((pt) => (/^\s/.test(pt) ? `      - ${pt.trim()}` : `   - ${pt}`))].join('\n'));
   return `${base ? `${base}\n\n` : ''}Work Scope:\n${lines.join('\n')}`;
 }
@@ -265,8 +271,14 @@ async function pullBoardAs(project, { userId, auto = false } = {}) {
     { returnDocument: 'after' },
   );
   if (!locked) return { skipped: 'busy' };
+  // Keep the lock fresh while this sync runs: a first import of a big board can take minutes, and a lock older than
+  // 2 minutes counts as crashed, which would let a second sync start alongside this one and create duplicate tickets.
+  const heartbeat = setInterval(() => {
+    Project.updateOne({ _id: project._id, 'trello.syncing': { $ne: null } }, { $set: { 'trello.syncing': new Date() } }).catch(() => {});
+  }, 30000);
 
   const result = { created: 0, updated: 0, unchanged: 0, subtasks: 0, removed: 0 };
+  const needComments = []; // [task, card] pairs whose Trello comments/history are read after the cards loop, a few at a time
   try {
     const board = await tGet(`/boards/${t.boardId}`, BOARD_PARAMS);
     const cards = await fetchAllCards(t.boardId, { includeClosed: true });
@@ -331,7 +343,7 @@ async function pullBoardAs(project, { userId, auto = false } = {}) {
       }
       // comments -> Comments tab. Adding a comment in Trello bumps the card's dateLastActivity, so only cards that changed need
       // their comments re-read. (Doing it for EVERY card on EVERY sync cost one Trello request per card: ~15 s for 36 cards.)
-      if (cardChanged || !task.trello?.activitySynced) result.comments = (result.comments || 0) + (await pullComments(task, card, ctx)); // also reads the history once for cards synced before it was kept
+      if (cardChanged || !task.trello?.activitySynced) needComments.push([task, card]); // also reads the history once for cards synced before it was kept
 
       // Work Scope list in the description -> subtasks and their points (cards that changed, and once for cards synced before this existed)
       if (cardChanged || !task.trello?.workScopeSynced) {
@@ -351,6 +363,21 @@ async function pullBoardAs(project, { userId, auto = false } = {}) {
       // Subtasks are internal to Chronos: Trello checklists are not imported, and Chronos subtasks are never sent to Trello.
     }
 
+    // Comments and history: one Trello request per card, so on a first import of a big board this is most of the time.
+    // A few run at once (each card only touches its own comments), staying under Trello's ~100 requests / 10 s limit.
+    if (needComments.length) {
+      let next = 0;
+      let comments = 0;
+      const worker = async () => {
+        while (next < needComments.length) {
+          const [task, card] = needComments[next++];
+          comments += await pullComments(task, card, ctx);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(COMMENT_CONCURRENCY, needComments.length) }, worker));
+      result.comments = comments;
+    }
+
     // project metadata: lists, labels, member mapping; people on cards join the project team
     const joined = new Set((project.members || []).map(String));
     const extra = [...ctx.assignees].filter((id) => !joined.has(id));
@@ -368,13 +395,21 @@ async function pullBoardAs(project, { userId, auto = false } = {}) {
     await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncError': String(e.message).slice(0, 200) } });
     throw e;
   } finally {
+    clearInterval(heartbeat);
     await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncing': null } });
   }
 }
 
-/** Create a Chronos project from a Trello board and pull everything into it. */
-export const importBoard = (user, input, accountId) => withTrelloAccount(accountId, () => importBoardAs(user, input, accountId));
-async function importBoardAs(user, input, accountId) {
+const COMMENT_CONCURRENCY = 3;
+
+/**
+ * Create a Chronos project from a Trello board and pull everything into it.
+ * With `waitMs`, waits at most that long for the first pull: if it is not done by then, it returns `{ project, result: null, pending }`
+ * and the pull keeps running (`pending` settles when it ends; a failure is also kept in trello.syncError). A board too big
+ * to import within the proxy's time limit then no longer fails with a 504. Without `waitMs` it waits for the whole pull, as before.
+ */
+export const importBoard = (user, input, accountId, { waitMs } = {}) => withTrelloAccount(accountId, () => importBoardAs(user, input, accountId, waitMs));
+async function importBoardAs(user, input, accountId, waitMs) {
   const ref = parseBoardRef(input);
   const board = await tGet(`/boards/${ref}`, BOARD_PARAMS);
   if (board.closed) throw bad('That Trello board is archived');
@@ -389,8 +424,17 @@ async function importBoardAs(user, input, accountId) {
     },
   });
   await audit(user, 'project.create', 'Project', project, `Imported project "${project.name}" from Trello`, { project: project._id });
-  const result = await pullBoard(project, { userId: user._id });
-  return { project: await Project.findById(project._id), result };
+  const pull = pullBoard(project, { userId: user._id });
+  if (waitMs == null) return { project: await Project.findById(project._id), result: await pull };
+  let timer;
+  const finished = await Promise.race([ // a failure within waitMs is thrown here, exactly as before
+    pull.then((result) => ({ result })),
+    new Promise((resolve) => { timer = setTimeout(() => resolve(null), waitMs); }),
+  ]);
+  clearTimeout(timer);
+  if (finished) return { project: await Project.findById(project._id), result: finished.result };
+  const pending = pull.catch((e) => { console.error(`Trello import of "${board.name}" failed:`, e.message); }); // already saved in trello.syncError
+  return { project, result: null, pending };
 }
 
 // ------------------------------------------------------------------ Chronos -> Trello
@@ -434,7 +478,9 @@ async function pushTaskAs(task, project, what) {
     if (what.deadline) upd.due = task.deadline ? new Date(task.deadline).toISOString() : null;
     if (what.stage) upd.idList = task.trello.idList;
     if (what.labels) upd.idLabels = (task.labels || []).map((l) => l.trelloId).filter(Boolean).join(',');
-    if (what.status) { upd.closed = task.status === 'cancelled'; upd.dueComplete = task.status === 'completed' && !!task.deadline; }
+    // Cancelled never archives the card: the card stays on the board as it is in Trello. Any other status un-archives
+    // a card that was archived in Trello itself (restoring, never removing).
+    if (what.status) { if (task.status !== 'cancelled') upd.closed = false; upd.dueComplete = task.status === 'completed' && !!task.deadline; }
     if (what.assignee) { const ids = memberIdsFor(task, project); if (ids) upd.idMembers = ids.join(','); }
     if (!Object.keys(upd).length) return;
     // Trello ignores `due: null` in a JSON body; an empty `due` query value is what clears the date
@@ -467,11 +513,4 @@ async function createCardAs(task, project, stageId) {
       },
     });
   } catch (e) { await markError(project, e); }
-}
-
-/** Deleting a task archives its card in Trello (nothing is destroyed there). */
-export const archiveCardFor = (task, project) => withProjectTrello(project, () => archiveCardAs(task, project)).catch((e) => markError(project, e));
-async function archiveCardAs(task, project) {
-  if (!isLinked(project) || task.trello?.kind !== 'card') return;
-  try { await tPut(`/cards/${task.trello.cardId}`, { closed: true }); } catch (e) { await markError(project, e); }
 }

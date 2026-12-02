@@ -11,7 +11,7 @@ import CommentEditor from './CommentEditor';
 import { STATUS, PRIORITY, ticketLabel, fmtHM, fmtClock, fmtDate, fmtDay, ago, toInputDate, isOverdue, estimateUsedUp, dateStr } from './format';
 import { Card, CardContent } from '@/components/ui/card';
 
-/** Deleting a ticket is switched off for now (the trash button is hidden). Set to true to bring it back. */
+/** Tickets are never deleted (internal or Trello-linked): the server refuses it, so the trash button stays hidden. Only work scope items can be deleted. */
 const SHOW_DELETE_TICKET = false;
 
 function StatTile({ label, value, highlight, actions }) {
@@ -815,7 +815,7 @@ export default function TaskDrawer({ id, onClose }) {
                       onCommit={(v) => patch({ labelIds: v })} />
                   </Field>
                 )}
-                <Field label="Description" full hint={isSub ? 'Internal: never sent to Trello.' : task.trello?.kind === 'card' && !task.chronosOnly ? 'Same as the Trello card. The Work Scope list is built from the subtasks and their points; you edit the text above it.' : 'Internal: this ticket is not in Trello.'}>
+                <Field label="Description" full hint={isSub ? 'Internal: never sent to Trello.' : task.trello?.kind === 'card' && !task.chronosOnly ? 'Same as the Trello card. The Work Scope list is built from the subtasks and their points; you edit the text above it.' : data.subtasks.length ? 'Internal: this ticket is not in Trello. The Work Scope list is built from the subtasks and their points; you edit the text above it.' : 'Internal: this ticket is not in Trello.'}>
                   <InlineText multiline rich value={task.description} displayValue={data.cardDescription ?? undefined} disabled={!data.canEditRequirements} emptyLabel="No description" className="desc-scroll"
                     placeholder="Add context, links, details…" onCommit={(v) => patch({ description: v })} />
                 </Field>
@@ -855,7 +855,7 @@ export default function TaskDrawer({ id, onClose }) {
                   {(canManage || task.assignee?.id === user.id) && <button className="btn sm" onClick={() => setSubOpen(true)}><Plus size={14} /> Add work scope</button>}
                 </div>
                 {t.subtaskCount > 0 && <div style={{ marginBottom: 10 }}><Progress value={t.progress} thin /></div>}
-                {data.subtasks.length > 0 && <div className="xs faint" style={{ margin: '0 0 10px' }}>Each sub task are shown under “Work Scope” in the Trello description.</div>}
+                {data.subtasks.length > 0 && <div className="xs faint" style={{ margin: '0 0 10px' }}>Each sub task is shown under “Work Scope” in the {task.trello?.kind === 'card' && !task.chronosOnly ? 'Trello description' : 'description'}.</div>}
                 {data.subtasks.length === 0 ? (
                   <div className="faint small" style={{ padding: '6px 2px' }}>No work scope yet. Break this task down to assign parts to different teammates and track time on each.</div>
                 ) : data.subtasks.map((s) => {

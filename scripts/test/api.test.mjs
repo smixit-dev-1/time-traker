@@ -132,7 +132,8 @@ ok('she can edit her own task', (await call(lenaT, 'PATCH', `/tasks/${mine.data.
 ok('she cannot reassign it', (await call(lenaT, 'PATCH', `/tasks/${mine.data.id}`, { assignee: priyaId })).status === 403);
 ok('she cannot edit a task someone else owns', (await call(lenaT, 'PATCH', `/tasks/${login_.id}`, { title: 'x' })).status === 403);
 ok('viewer cannot add tasks', (await call(devT, 'POST', '/tasks', { project: webId, title: 'nope' })).status === 403);
-ok('she can delete her own task (no time tracked)', (await call(lenaT, 'DELETE', `/tasks/${mine.data.id}`)).status === 200);
+ok('a ticket can never be deleted, not even her own one without time', (await call(lenaT, 'DELETE', `/tasks/${mine.data.id}`)).status === 403);
+await call(lenaT, 'PATCH', `/tasks/${mine.data.id}`, { status: 'cancelled' }); // what to do instead: cancel it
 const notMember = await call(lenaT, 'POST', '/tasks', { project: tools.id, title: 'sneaky' });
 ok('adding to a project she is not on is blocked', [403, 404].includes(notMember.status), notMember.status);
 

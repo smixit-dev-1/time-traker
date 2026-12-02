@@ -110,7 +110,8 @@ export function TrelloImportModal({ onClose, onImported, title = 'Import from Tr
     setBusy(key);
     try {
       const r = await api.post('/trello/import', { board, account: acct });
-      toast.success(`Imported “${r.name}”`, `${r.result.created} cards and ${r.result.subtasks} checklist items.`);
+      if (r.importing) toast.success(`Importing “${r.name}”`, 'This is a big board: its cards keep coming in on the server for a few minutes. You can keep working meanwhile.');
+      else toast.success(`Imported “${r.name}”`, `${r.result.created} cards and ${r.result.subtasks} checklist items.`);
       onImported(r.id);
       onClose();
     } catch (e) { toast.error('Import failed', e.message); } finally { setBusy(''); }

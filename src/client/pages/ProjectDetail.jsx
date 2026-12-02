@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStickyState } from '../sticky';
 import { Link, useParams } from 'react-router-dom';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis, Cell } from 'recharts';
-import { RefreshCw, ExternalLink, AlertTriangle, ArrowLeft, Plus, CalendarClock, Layers, Pencil, ChevronRight, UserCog, Crown, Users, Search, GitBranch, Flame, FileSpreadsheet, Trash2, LayoutGrid, List as ListIcon, Eye, Check } from 'lucide-react';
+import { RefreshCw, ExternalLink, AlertTriangle, ArrowLeft, Plus, CalendarClock, Layers, Pencil, ChevronRight, UserCog, Crown, Users, Search, GitBranch, Flame, FileSpreadsheet, LayoutGrid, List as ListIcon, Eye, EyeOff, Check } from 'lucide-react';
 import { api } from '../api';
 import { useAuth, useConfirm, useTimer, useToast } from '../context';
 import { Avatar, Avatars, ChartTip, Empty, ErrorState, Field, Modal, PageSkeleton, PriorityBadge, Progress, ProjectStatusBadge, Ring, Select, StatusBadge, useFetch } from '../ui';
@@ -124,7 +124,7 @@ function Board({ tasks, subsOf, canCreate, onAdd, onOpen, reload, lists, onImpor
           const items = tasks.filter(col.match);
           return (
             <div key={col.key} className={`col ${over === col.key ? 'over' : ''}`} onDragOver={(e) => { e.preventDefault(); setOver(col.key); }} onDragLeave={() => setOver((o) => (o === col.key ? null : o))} onDrop={() => drop(col)}>
-              <div className="col-head">{col.status && <span className="dot" style={{ '--c': col.color }} />}<span className="col-name">{col.label}</span><span className="n">{items.length}</span>{col.local && <span className="chip" style={{ fontSize: 10, padding: '1px 6px', marginLeft: 6 }} title="Chronos only: exists only in Chronos. Trello does not see this list." aria-label="Chronos only">CH</span>}{listTools && col.local && listTools.canEdit(localLists.find((l) => l.id === col.stageId)) && <><button className="btn ghost icon sm" style={{ marginLeft: 2 }} title="Rename list" aria-label="Rename list" onClick={() => listTools.rename(localLists.find((l) => l.id === col.stageId))}><Pencil size={13} /></button><button className="btn ghost icon sm" title="Delete list" aria-label="Delete list" onClick={() => listTools.remove(localLists.find((l) => l.id === col.stageId))}><Trash2 size={13} /></button></>}{statusTools && col.status && <><button className="btn ghost icon sm" style={{ marginLeft: 2 }} title="Rename column" aria-label="Rename column" onClick={() => statusTools.rename(col.status, STATUS[col.status].label)}><Pencil size={13} /></button><button className="btn ghost icon sm" title={items.length ? 'Move the cards out first to hide this column' : 'Hide this column'} aria-label="Hide column" disabled={items.length > 0} style={items.length ? { opacity: 0.35 } : undefined} onClick={() => statusTools.hide(col.status, col.label)}><Trash2 size={13} /></button></>}{onImport && (col.stageId || col.status) && <button className="btn ghost icon sm" style={{ marginLeft: 4 }} title="Import tasks from Excel" aria-label="Import tasks from Excel" onClick={() => onImport(col.status ? { status: col.status, name: col.label } : { id: col.stageId, name: col.label })}><FileSpreadsheet size={14} /></button>}</div>
+              <div className="col-head">{col.status && <span className="dot" style={{ '--c': col.color }} />}<span className="col-name">{col.label}</span><span className="n">{items.length}</span>{col.local && <span className="chip" style={{ fontSize: 10, padding: '1px 6px', marginLeft: 6 }} title="Chronos only: exists only in Chronos. Trello does not see this list." aria-label="Chronos only">CH</span>}{listTools && col.local && listTools.canEdit(localLists.find((l) => l.id === col.stageId)) && <><button className="btn ghost icon sm" style={{ marginLeft: 2 }} title="Rename list" aria-label="Rename list" onClick={() => listTools.rename(localLists.find((l) => l.id === col.stageId))}><Pencil size={13} /></button></>}{statusTools && col.status && <><button className="btn ghost icon sm" style={{ marginLeft: 2 }} title="Rename column" aria-label="Rename column" onClick={() => statusTools.rename(col.status, STATUS[col.status].label)}><Pencil size={13} /></button><button className="btn ghost icon sm" title={items.length ? 'Move the cards out first to hide this column' : 'Hide this column'} aria-label="Hide column" disabled={items.length > 0} style={items.length ? { opacity: 0.35 } : undefined} onClick={() => statusTools.hide(col.status, col.label)}><EyeOff size={13} /></button></>}{onImport && (col.stageId || col.status) && <button className="btn ghost icon sm" style={{ marginLeft: 4 }} title="Import tasks from Excel" aria-label="Import tasks from Excel" onClick={() => onImport(col.status ? { status: col.status, name: col.label } : { id: col.stageId, name: col.label })}><FileSpreadsheet size={14} /></button>}</div>
               <div className="col-cards">{items.map((t) => <TaskCard key={t.id} t={t} subIds={subsOf(t.id).map((s) => s.id)} dragging={drag === t.id} compact onOpen={() => onOpen(t.id)} onDragStart={() => setDrag(t.id)} />)}</div>
               {canCreate && (linked ? !!col.stageId : true) && <button className="add-card" onClick={() => onAdd(col.stageId, col.status)}><Plus size={13} style={{ verticalAlign: -2 }} /> Add a card</button>}
               {items.length === 0 && !(canCreate && (linked ? !!col.stageId : true)) && <div className="xs faint" style={{ textAlign: 'center', padding: '16px 0' }}>Drop tasks here</div>}
@@ -306,6 +306,15 @@ export default function ProjectDetail({ id: idProp, embedded = false, syncTick =
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linkedBoard, id]);
 
+  // A big board's first import keeps running on the server after the import dialog closed: while it does (it holds the sync lock,
+  // refreshed every 30 s, and has not finished a sync yet), show it and reload every few seconds so its cards appear as they come in.
+  const importing = !!(proj.data?.trello?.syncing && !proj.data.trello.lastSyncAt && Date.now() - new Date(proj.data.trello.syncing).getTime() < 120000);
+  useEffect(() => {
+    if (!importing) return undefined;
+    const t = setTimeout(() => { proj.reload(); tasksQ.reload(); }, 5000);
+    return () => clearTimeout(t);
+  }, [importing, proj.data]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const p = proj.data;
   const all = tasksQ.data || [];
   const top = useMemo(() => all.filter((t) => !t.parent), [all]);
@@ -352,11 +361,6 @@ export default function ProjectDetail({ id: idProp, embedded = false, syncTick =
   const ratio = st.estimate ? (st.actual / st.estimate) * 100 : null;
   const late = p.targetDate && new Date(p.targetDate) < new Date() && !['completed', 'archived'].includes(p.status);
 
-  const removeLocalList = async (l) => {
-    if (!(await confirm({ title: `Delete the list “${l.name}”?`, message: 'The list only exists in Chronos, so Trello is not affected. A list that still has tasks cannot be deleted.', danger: true, confirmLabel: 'Delete list' }))) return;
-    try { await api.del(`/projects/${p.id}/local-lists/${l.id}`); proj.reload(); toast.success('List deleted'); } catch (e) { toast.error('Could not delete the list', e.message); }
-  };
-
   const hideStatus = async (status, label) => {
     if (!(await confirm({ title: `Hide the “${label}” column?`, message: 'Nothing is deleted. The column is only hidden while it is empty, and you can bring it back with “Show hidden columns”.', confirmLabel: 'Hide column' }))) return;
     try { const np = await api.patch(`/projects/${p.id}/status-columns/${status}`, { hidden: true }); proj.setData((d) => ({ ...d, ...np })); toast.success('Column hidden'); } catch (e) { toast.error('Could not hide the column', e.message); }
@@ -400,7 +404,7 @@ export default function ProjectDetail({ id: idProp, embedded = false, syncTick =
             {p.trello && (
               <div className="row wrap small" style={{ marginTop: 8, gap: 10 }}>
                 <a className="chip sync-chip" href={p.trello.url} target="_blank" rel="noreferrer" title="Open the Trello board" style={{ color: '#4c9aff' }}><ExternalLink size={11} /> Trello · {p.trello.name}</a>
-                <span className="faint xs">{p.trello.lastSyncAt ? `Synced ${ago(p.trello.lastSyncAt)}` : 'Not synced yet'} · refreshes every minute</span>
+                <span className="faint xs">{importing ? 'Importing from Trello… cards appear as they come in' : p.trello.lastSyncAt ? `Synced ${ago(p.trello.lastSyncAt)}` : 'Not synced yet'} · refreshes every minute</span>
                 {isMgr && <button className="btn sm" onClick={syncNow} disabled={syncing}><RefreshCw size={13} className={syncing ? 'spin' : ''} /> Sync now</button>}
                 {p.trello.syncError && <span className="chip warn" title={p.trello.syncError}><AlertTriangle size={11} /> {p.trello.syncError.slice(0, 70)}</span>}
               </div>
@@ -440,7 +444,7 @@ export default function ProjectDetail({ id: idProp, embedded = false, syncTick =
         const content = (
 <>{tasksQ.loading && !tasksQ.data ? <PageSkeleton /> : (
         <>
-          {tab === 'board' && <Board tasks={visible} subsOf={subsOf} lists={p.trello?.lists} localLists={p.localLists || []} listTools={canAddList ? { canEdit: canEditList, add: (o) => setListModal(o || {}), rename: (l) => setListModal({ list: l }), remove: removeLocalList } : undefined} canCreate={canCreate && p.status !== 'archived'} onAdd={(stageId, status) => setNewTask({ stageId, status })} onImport={user.role === 'owner' && !['archived', 'completed'].includes(p.status) ? (x) => setImportOpen(x.status ? { status: x.status } : { list: x }) : undefined} onOpen={open} reload={() => { tasksQ.reload(); proj.reload(); }} statusLabels={p.statusLabels || {}} hiddenStatuses={p.hiddenStatuses || []} statusTools={canAddList && !p.trello?.boardId ? { rename: (status, defaultName) => setStatusModal({ status, defaultName }), hide: hideStatus, restore: restoreStatuses } : undefined} canOverride={isMgr} patchTask={(id, fn) => tasksQ.setData((list) => (list || []).map((x) => (x.id === id ? fn(x) : x)))} />}
+          {tab === 'board' && <Board tasks={visible} subsOf={subsOf} lists={p.trello?.lists} localLists={p.localLists || []} listTools={canAddList ? { canEdit: canEditList, add: (o) => setListModal(o || {}), rename: (l) => setListModal({ list: l }) } : undefined} canCreate={canCreate && p.status !== 'archived'} onAdd={(stageId, status) => setNewTask({ stageId, status })} onImport={user.role === 'owner' && !['archived', 'completed'].includes(p.status) ? (x) => setImportOpen(x.status ? { status: x.status } : { list: x }) : undefined} onOpen={open} reload={() => { tasksQ.reload(); proj.reload(); }} statusLabels={p.statusLabels || {}} hiddenStatuses={p.hiddenStatuses || []} statusTools={canAddList && !p.trello?.boardId ? { rename: (status, defaultName) => setStatusModal({ status, defaultName }), hide: hideStatus, restore: restoreStatuses } : undefined} canOverride={isMgr} patchTask={(id, fn) => tasksQ.setData((list) => (list || []).map((x) => (x.id === id ? fn(x) : x)))} />}
           {tab === 'list' && <ListView tasks={visible} subsOf={subsOf} onOpen={open} />}
           {tab === 'waterfall' && <Waterfall all={all} people={assigneeOptions} me={user} onOpen={open} storeKey={`project.${id}.waterfall`} />}
 

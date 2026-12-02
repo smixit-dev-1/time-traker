@@ -229,19 +229,9 @@ projects.patch('/:id/local-lists/:listId', async (req, res) => {
   res.json(saved);
 });
 
-projects.delete('/:id/local-lists/:listId', async (req, res) => {
-  const p = await listProject(req);
-  const l = p.localLists.find((x) => x.id === req.params.listId);
-  if (!l) throw notFound('List not found');
-  const n = await Task.countDocuments({ project: p._id, localStage: l.id, parent: null });
-  if (n) throw bad(`"${l.name}" still has ${n} task${n === 1 ? '' : 's'}. Move them to another list first.`);
-  p.localLists = p.localLists.filter((x) => x.id !== l.id);
-  await p.save();
-  const [, [saved]] = await Promise.all([ // the history entry and the refreshed project are independent: together
-    audit(req.user, 'project.update', 'Project', p, `Deleted Chronos-only list "${l.name}"`, { project: p._id }),
-    Project.findById(p._id).then((d) => presentPopulating([d])),
-  ]);
-  res.json(saved);
+// Lists are never deleted (internal or Trello-linked): they can be added and renamed only.
+projects.delete('/:id/local-lists/:listId', async () => {
+  throw forbidden('Lists cannot be deleted. You can rename the list instead.');
 });
 
 // ---- Status columns (projects WITHOUT Trello): any team member of the project can give a column its own name, hide one that is empty, or bring it back.

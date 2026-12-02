@@ -125,11 +125,12 @@ try {
 
   console.log('Delete');
   const del = await call(owner, 'DELETE', `/tasks/${tid}`);
-  ok('deleting the task works', del.status === 200);
-  card = await T('GET', `/cards/${cardId}`, { fields: 'closed' });
-  ok('...and archives (does not destroy) the Trello card', card.closed === true);
-  const s2 = await call(owner, 'POST', `/trello/projects/${pid}/sync`, {});
-  ok('an archived card is not resurrected by the next sync', s2.data.result.created === 0 && !(await call(owner, 'GET', `/tasks?project=${pid}`)).data.some((t) => t.title === 'Edited in Trello'));
+  ok('a Trello ticket cannot be deleted', del.status === 403);
+  ok('...and the card is still open in Trello', (await T('GET', `/cards/${cardId}`, { fields: 'closed' })).closed === false);
+  await call(owner, 'PATCH', `/tasks/${tid}`, { status: 'cancelled' });
+  ok('cancelling it does not archive the Trello card either', (await T('GET', `/cards/${cardId}`, { fields: 'closed' })).closed === false);
+  await call(owner, 'POST', `/trello/projects/${pid}/sync`, {});
+  ok('...and it stays cancelled after the next sync', (await call(owner, 'GET', `/tasks/${tid}`)).data.task.status === 'cancelled');
 } catch (e) {
   fail++; console.log('  ✗ FAIL unexpected error:', e.message);
 } finally {

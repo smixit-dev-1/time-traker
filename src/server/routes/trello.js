@@ -1,3 +1,4 @@
+import { after } from 'next/server';
 import { Router } from '../router.js';
 import { Project, TrelloAccount } from '../models/index.js';
 import { authenticate, requireRole, notFound, forbidden, bad, audit, canViewProject, isProjectManager } from '../util.js';
@@ -172,16 +173,26 @@ trello.get('/image', async (req, res) => {
   res.send(buf);
 });
 
+// How long the import request waits for the first pull. A small board is done well within it (201 with the full result,
+// as before); a big one answers 202 and keeps importing on the server, so a proxy in front of the app never times out (504).
+const IMPORT_WAIT_MS = 20000;
+
 // Create a Chronos project from a Trello board and pull its cards
 trello.post('/import', requireRole('owner', 'manager'), async (req, res) => {
   if (!req.body?.board) throw bad('Choose a board or paste its link');
   const accountId = await accountOf(req.body?.account);
   let imported;
-  try { imported = await importBoard(req.user, req.body.board, accountId); } catch (e) {
+  try { imported = await importBoard(req.user, req.body.board, accountId, { waitMs: IMPORT_WAIT_MS }); } catch (e) {
     if (e.code === 'TRELLO_FORBIDDEN' || e.code === 'TRELLO_NOT_FOUND') throw bad('This Trello account cannot see that board. Check the link, or pick the account that owns the board.');
     throw e;
   }
-  const { project, result } = imported;
+  const { project, result, pending } = imported;
+  if (pending) {
+    // Still importing. On a Node server it simply keeps running; after() also keeps it alive on hosts that stop work once the reply is sent.
+    try { after(() => pending); } catch { /* outside a Next.js request (e.g. a script): the pull runs on regardless */ }
+    res.status(202).json({ id: String(project._id), name: project.name, result: null, importing: true });
+    return;
+  }
   res.status(201).json({ id: String(project._id), name: project.name, result });
 });
 
