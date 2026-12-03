@@ -1,4 +1,4 @@
-import { after } from 'next/server';
+import { after } from 'next/server.js'; // with .js: also loads outside the Next.js bundler (plain Node scripts / tests)
 import { Router } from '../router.js';
 import { Project, TrelloAccount } from '../models/index.js';
 import { authenticate, requireRole, notFound, forbidden, bad, audit, canViewProject, isProjectManager } from '../util.js';

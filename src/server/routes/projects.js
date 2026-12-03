@@ -229,6 +229,22 @@ projects.patch('/:id/local-lists/:listId', async (req, res) => {
   res.json(saved);
 });
 
+// Move lists around on the board: saves the order of its columns. Any team member who can add lists may do it.
+// Chronos only: nothing is sent to Trello, so the order of the lists on the Trello board stays as it is.
+projects.put('/:id/column-order', async (req, res) => {
+  const p = await listProject(req);
+  const raw = req.body?.order;
+  if (!Array.isArray(raw)) throw bad('Send the new order of the lists');
+  const order = [...new Set(raw.map((k) => String(k ?? '').trim()).filter((k) => k && k.length <= 64))].slice(0, 200);
+  p.columnOrder = order;
+  await p.save();
+  const [, [saved]] = await Promise.all([ // the history entry and the refreshed project are independent: together
+    audit(req.user, 'project.update', 'Project', p, 'Moved lists on the board', { project: p._id }),
+    Project.findById(p._id).then((d) => presentPopulating([d])),
+  ]);
+  res.json(saved);
+});
+
 // Lists are never deleted (internal or Trello-linked): they can be added and renamed only.
 projects.delete('/:id/local-lists/:listId', async () => {
   throw forbidden('Lists cannot be deleted. You can rename the list instead.');

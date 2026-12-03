@@ -9,6 +9,7 @@ import { useAuth, useTheme, useTimer, useTick } from './context';
 import { Avatar, useFetch, useOnPathChange, useRefreshOnReturn } from './ui';
 import { ROLE_LABEL, fmtClock, fmtHM, ago } from './format';
 import TaskDrawer from './TaskDrawer';
+import { ReminderStack } from './Reminders';
 
 function Brand({ onToggle }) {
   return (
@@ -190,6 +191,7 @@ export default function Layout() {
       </div>
 
       {can.track && <TimerDock />}
+      <ReminderStack />
       {taskId && <TaskDrawer key={taskId} id={taskId} onClose={closeTask} />}
     </div>
   );

@@ -6,7 +6,28 @@ import { api, qs } from './api';
 import { useAuth, useConfirm, useTimer, useTick, useToast } from './context';
 import { Avatar, Field, Modal, Select } from './ui';
 import { LabelPicker } from './trello';
-import { dateStr, estimateUsedUp, fmtClock, fmtHM, joinDuration, splitDuration, toInputDate } from './format';
+import { STATUS, dateStr, estimateUsedUp, fmtClock, fmtHM, joinDuration, splitDuration, toInputDate } from './format';
+
+/** The status columns of a board without Trello, in board order (same as the board's columns). */
+const BOARD_STATUSES = ['todo', 'in_progress', 'blocked', 'in_review', 'completed'];
+
+/**
+ * Board columns (anything with a `key`) in the order people arranged them (project.columnOrder). A column that is not in `order`
+ * goes right before the column that follows it by default: a hidden column that came back returns to its usual spot, and a list
+ * added later (last by default) goes at the end.
+ */
+export function arrangeColumns(columns, order) {
+  if (!order?.length) return columns;
+  const byKey = new Map(columns.map((c) => [c.key, c]));
+  const out = order.filter((k) => byKey.has(k)).map((k) => byKey.get(k));
+  for (let i = columns.length - 1; i >= 0; i -= 1) {
+    const c = columns[i];
+    if (out.includes(c)) continue;
+    const next = columns.slice(i + 1).find((x) => out.includes(x));
+    if (next) out.splice(out.indexOf(next), 0, c); else out.push(c);
+  }
+  return out;
+}
 
 /**
  * A Trello-hosted image (e.g. linked from a synced comment, or an attachment thumbnail), fetched through our
@@ -598,11 +619,18 @@ export function TaskFormModal({ project, parent, members, selfOnly, me, trello, 
             <DurationInput quick={false} summary={false} value={f.estimate} onChange={(v) => setF((x) => ({ ...x, estimate: v }))} />
           </Field>
         )}
-        {!trello && !parent && localLists.length > 0 && (
+        {!trello && !parent && project && (
+          // Every column of the board, in the same order as the board (incl. lists people moved): the status columns (with the project's
+          // own names, hidden ones left out unless already chosen) and the custom lists. A status column = that status and no list.
           <Field label="List">
-            <Select value={f.stageId || ''} onChange={set('stageId')}>
-              <option value="">Status columns</option>
-              {localLists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+            <Select value={f.stageId || `status:${f.status}`}
+              onChange={(e) => { const v = e.target.value; setF((x) => (v.startsWith('status:') ? { ...x, stageId: '', status: v.slice(7) } : { ...x, stageId: v, status: 'todo' })); }}>
+              {arrangeColumns([
+                ...[...BOARD_STATUSES, ...(!f.stageId && !BOARD_STATUSES.includes(f.status) && STATUS[f.status] ? [f.status] : [])]
+                  .filter((s) => !(project.hiddenStatuses || []).includes(s) || (!f.stageId && f.status === s))
+                  .map((s) => ({ key: s, value: `status:${s}`, label: project.statusLabels?.[s] || STATUS[s].label })),
+                ...localLists.map((l) => ({ key: l.id, value: l.id, label: l.name })),
+              ], project.columnOrder).map((c) => <option key={c.key} value={c.value}>{c.label}</option>)}
             </Select>
           </Field>
         )}

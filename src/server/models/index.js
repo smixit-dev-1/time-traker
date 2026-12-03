@@ -65,6 +65,9 @@ const projectSchema = new Schema(
     statusLabels: { type: Schema.Types.Mixed, default: {} }, // { in_progress: 'Doing' }
     hiddenStatuses: [String], // statuses whose (empty) column is hidden on the board
     localLists: [{ _id: false, id: String, name: String, createdBy: String }], // createdBy: user id of whoever added the list
+    // Order of the board's columns as people arranged them (keys: a status like 'todo', a custom list id, or a Trello list id).
+    // Shown in Chronos only: the order of the lists on the Trello board itself is never changed. Columns not in it keep their default place.
+    columnOrder: { type: [String], default: undefined },
     labels: [{ _id: false, id: String, name: String, color: String }], // labels of a project WITHOUT Trello (a linked project uses trello.labels)
     // Set when the project is linked to a Trello board
     trello: {
@@ -265,6 +268,24 @@ export const AuditEvent = model(
     opts,
   ),
 );
+
+// A reminder on a main ticket: on its day(s) the people working on the ticket (assignee, collaborators and work scope assignees)
+// get a pop-up that stays until they close it. Days are YYYY-MM-DD in the company timezone. Only shown while the ticket is not done.
+const reminderSchema = new Schema(
+  {
+    task: ref('Task', { required: true, index: true }),
+    project: ref('Project', { required: true }),
+    createdBy: ref('User', { required: true }),
+    repeat: { type: String, enum: ['once', 'daily'], default: 'once' },
+    date: { type: String, required: true }, // once: the day; daily: the first day
+    until: { type: String, default: null }, // daily only: the last day (none = every day until it is removed or the ticket is done)
+    note: { type: String, default: '', maxlength: 200 },
+    dismissed: [{ _id: false, user: ref('User'), day: String }], // who closed it on which day (a daily one comes back the next day)
+  },
+  opts,
+);
+reminderSchema.index({ date: 1, until: 1 });
+export const Reminder = model('Reminder', reminderSchema);
 
 export const Notification = model(
   'Notification',

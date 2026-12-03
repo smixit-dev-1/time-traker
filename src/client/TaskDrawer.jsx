@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { TicketReminders } from './Reminders';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Check, Plus, Trash2, X, Clock, MessageSquare, History, ChevronRight, Info, PenLine, Pencil, ExternalLink, FileText } from 'lucide-react';
 import { api } from './api';
@@ -822,6 +823,9 @@ export default function TaskDrawer({ id, onClose }) {
               </div>
             </section>
 
+            {/* ---- reminders (main tickets): pop-ups for everyone on the ticket and its work scope, Chronos only */}
+            {!isSub && <TicketReminders taskId={task.id} status={task.status} me={user} canAdd={user.role !== 'viewer'} canRemoveAll={!!data.canAssign || user.role === 'owner'} />}
+
             {/* ---- attachments (Trello card files, pulled read-only — upload via the comment box on the right) */}
             {!isSub && task.trello?.kind === 'card' && (
               <section>
@@ -917,7 +921,6 @@ export default function TaskDrawer({ id, onClose }) {
           <div className="td-right-scroll">
             {effTab === 'comments' && (
               <>
-                {merged && <div className="row between" style={{ marginBottom: 8 }}><span className="xs faint">Everything that happens on this ticket, newest first.</span><button className="btn sm" onClick={() => setHideDetails((v) => !v)}>{hideDetails ? 'Show details' : 'Hide details'}</button></div>}
                 {commentComposer}
                 <div className="stack">
                   {feed.length === 0 && <div className="faint small">No comments yet. Start the conversation.</div>}
