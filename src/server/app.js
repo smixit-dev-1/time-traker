@@ -11,7 +11,6 @@ import { reminders } from './routes/reminders.js';
 import { COMPANY_TZ } from './util.js';
 
 const root = Router();
-root.get('/health', (_req, res) => res.json({ ok: true, tz: COMPANY_TZ, db: mongoose.connection.readyState === 1 }));
 root.use('/auth', auth);
 root.use('/users', users);
 root.use('/projects', projects);
@@ -33,7 +32,53 @@ function errorResponse(res, err) {
   return res.status(status).json({ error: status >= 500 ? 'Something went wrong on the server' : err.message, code: err.code });
 }
 
-/** Next.js route-handler entry: Request -> Response. */ 
+const HEALTH_DB_TIMEOUT_MS = 5000;
+
+/**
+ * GET /api/health: no login needed, read-only (it only pings MongoDB, nothing is written or changed).
+ * 200 when the server and the database are fine, 503 when not, so uptime monitors and the host's health check can act on it.
+ * It runs before the normal start-up checks so a broken database or setting shows here as a clear answer instead of a plain 500.
+ * Never includes secrets or raw error text (a MongoDB error can contain the host name).
+ */
+async function health(res) {
+  const config = {
+    mongodbUri: !!process.env.MONGODB_URI,
+    jwtSecret: process.env.NODE_ENV !== 'production' || (process.env.JWT_SECRET || '').length >= 32,
+  };
+  const database = { status: 'down', latencyMs: null };
+  if (config.mongodbUri) {
+    const t0 = Date.now();
+    let timer;
+    const probe = connectDb().then(() => mongoose.connection.db.admin().ping());
+    probe.catch(() => {}); // if the timeout wins, a later failure here must not become an unhandled rejection (that can stop Node)
+    try {
+      await Promise.race([
+        probe,
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), HEALTH_DB_TIMEOUT_MS); }),
+      ]);
+      database.status = 'up';
+      database.latencyMs = Date.now() - t0;
+    } catch (e) {
+      database.error = e.message === 'timeout' ? `no answer within ${HEALTH_DB_TIMEOUT_MS / 1000}s` : 'cannot reach the database';
+    } finally { clearTimeout(timer); }
+  } else database.error = 'MONGODB_URI is not set';
+
+  const ok = database.status === 'up' && config.mongodbUri && config.jwtSecret;
+  const commit = process.env.RENDER_GIT_COMMIT || process.env.VERCEL_GIT_COMMIT_SHA || null;
+  return res.status(ok ? 200 : 503).setHeader('Cache-Control', 'no-store').json({
+    status: ok ? 'ok' : 'error',
+    ok, // kept from the earlier version of this endpoint
+    db: database.status === 'up', // kept from the earlier version of this endpoint
+    tz: COMPANY_TZ,
+    time: new Date().toISOString(),
+    uptimeSeconds: Math.round(process.uptime()),
+    env: process.env.NODE_ENV || 'development',
+    commit: commit ? commit.slice(0, 7) : null,
+    checks: { database, config },
+  });
+}
+
+/** Next.js route-handler entry: Request -> Response. */
 export async function handle(request) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/^\/api/, '') || '/';
@@ -47,6 +92,7 @@ export async function handle(request) {
     body: {},
   };
   try {
+    if (path.replace(/\/+$/, '') === '/health' && ['GET', 'HEAD'].includes(request.method)) return (await health(res)).toResponse();
     if (!['GET', 'HEAD'].includes(request.method)) {
       if ((request.headers.get('content-type') || '').startsWith('multipart/form-data')) {
         req.formData = await request.formData(); // file uploads: kept as-is, never JSON-parsed
