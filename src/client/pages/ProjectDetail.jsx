@@ -212,7 +212,7 @@ function MemberModal({ m, project, tasks, onOpen, onClose }) {
             <div className="small muted">{m.title || '—'}</div>
             <div className="row wrap" style={{ gap: 6, marginTop: 6 }}>
               <span className="chip">{m.role === 'owner' ? 'Owner' : m.role === 'manager' ? 'Project manager' : m.role === 'viewer' ? 'Read-only' : 'Employee'}</span>
-              {project.manager.id === m.id && <span className="chip"><Crown size={11} /> Manager of this project</span>}
+              {project.manager?.id === m.id && <span className="chip"><Crown size={11} /> Manager of this project</span>}
               {project.lead?.id === m.id && <span className="chip warn"><Crown size={11} /> Lead</span>}
             </div>
           </div>
@@ -258,7 +258,7 @@ function TeamModal({ project, onClose, onSaved }) {
     setBusy(true);
     try { onSaved(await api.put(`/projects/${project.id}/members`, { members: sel, lead: lead || null })); toast.success('Team updated'); onClose(); } catch (e) { toast.error('Could not update team', e.message); } finally { setBusy(false); }
   };
-  const toggle = (id) => { if (id === project.manager.id) return; setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id])); if (lead === id) setLead(''); };
+  const toggle = (id) => { if (id === project.manager?.id) return; setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id])); if (lead === id) setLead(''); };
   return (
     <Modal title="Manage project team" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" onClick={save} disabled={busy}>Save team</button></>}>
       <p className="small muted" style={{ marginBottom: 12 }}>Only team members can be assigned work. Removing someone keeps all of their past tasks, time entries and comments.</p>
@@ -266,10 +266,10 @@ function TeamModal({ project, onClose, onSaved }) {
         {[...staff, ...viewers].map((u) => {
           const on = sel.includes(u.id);
           return (
-            <div key={u.id} className="task-row" onClick={() => toggle(u.id)} style={{ opacity: u.id === project.manager.id ? 0.7 : 1 }}>
+            <div key={u.id} className="task-row" onClick={() => toggle(u.id)} style={{ opacity: u.id === project.manager?.id ? 0.7 : 1 }}>
               <span className={`check ${on ? 'on' : ''}`}>{on && '✓'}</span>
               <Avatar user={u} size={32} />
-              <div className="grow"><b>{u.name}</b><div className="xs faint">{u.title || u.role}{u.id === project.manager.id && ' · project manager'}{u.role === 'viewer' && ' · read-only'}</div></div>
+              <div className="grow"><b>{u.name}</b><div className="xs faint">{u.title || u.role}{u.id === project.manager?.id && ' · project manager'}{u.role === 'viewer' && ' · read-only'}</div></div>
               {on && u.role !== 'viewer' && <button className={`btn sm ${lead === u.id ? 'primary' : ''}`} onClick={(e) => { e.stopPropagation(); setLead(lead === u.id ? '' : u.id); }}><Crown size={13} /> {lead === u.id ? 'Lead' : 'Make lead'}</button>}
             </div>
           );
@@ -355,7 +355,7 @@ export default function ProjectDetail({ id: idProp, embedded = false, syncTick =
   if (proj.error && !p) return <div className={shell}>{!embedded && <Link to="/projects" className="btn ghost sm"><ArrowLeft size={15} /> Projects</Link>}<div style={{ marginTop: 16 }}><ErrorState error={proj.error} /></div></div>;
   if (!p) return <div className={shell}><PageSkeleton /></div>;
 
-  const isMgr = can.owner || p.manager.id === user.id;
+  const isMgr = can.owner || p.manager?.id === user.id;
   // Custom board lists: the owner, the project manager and every team member of the project can add one (not read-only viewers).
   const canAddList = user.role !== 'viewer' && (isMgr || p.members.some((m) => m.id === user.id)) && !['archived', 'completed'].includes(p.status);
   // ...and rename or delete them (a list with cards in it can never be deleted)
@@ -420,7 +420,7 @@ export default function ProjectDetail({ id: idProp, embedded = false, syncTick =
             <div className="row wrap"><h1 style={{ fontSize: 26 }}>{p.name}</h1><ProjectStatusBadge status={p.status} />{late && <span className="chip danger"><Flame size={11} /> Past target date</span>}</div>
             <p style={{ maxWidth: 640 }}>{p.description || 'No description'}</p>
             <div className="row wrap small muted" style={{ marginTop: 8, gap: 14 }}>
-              <span className="row" style={{ gap: 6 }}><Avatar user={p.manager} size={22} /> {p.manager.name}</span>
+              {p.manager && <span className="row" style={{ gap: 6 }}><Avatar user={p.manager} size={22} /> {p.manager.name}</span>}
               {(p.startDate || p.targetDate) && <span className="row" style={{ gap: 5 }}><CalendarClock size={14} /> {fmtDate(p.startDate)} → {fmtDateY(p.targetDate)}</span>}
               <Avatars users={p.members} max={6} size={26} />
             </div>
@@ -478,7 +478,7 @@ export default function ProjectDetail({ id: idProp, embedded = false, syncTick =
                 {memberRows.map((m) => (
                   <div key={m.id} className="card hover" role="button" tabIndex={0} style={{ cursor: 'pointer' }} onClick={() => setMember(m)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setMember(m)} title="Open details">
                     <div className="row"><Avatar user={m} size={44} /><div className="grow"><b>{m.name}</b><div className="xs faint">{m.title || m.role}</div></div>
-                      {p.manager.id === m.id && <span className="chip"><Crown size={11} /> Manager</span>}{p.lead?.id === m.id && <span className="chip warn"><Crown size={11} /> Lead</span>}{m.role === 'viewer' && <span className="chip">Read-only</span>}</div>
+                      {p.manager?.id === m.id && <span className="chip"><Crown size={11} /> Manager</span>}{p.lead?.id === m.id && <span className="chip warn"><Crown size={11} /> Lead</span>}{m.role === 'viewer' && <span className="chip">Read-only</span>}</div>
                     <div className="grid g2" style={{ gap: 10, marginTop: 16 }}><div className="tile"><small>Tracked here</small><b className="tnum" style={{ fontSize: 17 }}>{fmtHM(m.secs)}</b></div><div className="tile"><small>Open items</small><b style={{ fontSize: 17 }}>{m.open}</b></div></div>
                     <div className="progress thin" style={{ marginTop: 14 }}><span style={{ width: `${(m.secs / maxSecs) * 100}%`, background: m.color }} /></div>
                   </div>
