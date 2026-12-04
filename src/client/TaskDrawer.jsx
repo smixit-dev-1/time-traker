@@ -162,7 +162,7 @@ function EstimateHistoryModal({ history, onClose }) {
 
 function EstimateBar({ totals }) {
   const { total, estimate } = totals;
-  if (estimate == null) return <div className="small faint row" style={{ gap: 6 }}><Info size={13} /> No estimate set — add one to compare with actual effort.</div>;
+  if (estimate == null) return null;
   if (estimate === 0) return <div className="small warn" style={{ color: 'var(--warn)' }}>Explicit 0h estimate · {fmtHM(total)} tracked</div>;
   const pct = (total / estimate) * 100;
   const diff = total - estimate;
@@ -284,41 +284,6 @@ function InlineText({ value, displayValue, onCommit, disabled, multiline, rich, 
     : <input className="input" style={inputStyle} autoFocus value={buf} placeholder={placeholder} maxLength={maxLength}
         onChange={(e) => setBuf(e.target.value)} onBlur={commit}
         onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); } else if (e.key === 'Escape') { e.preventDefault(); cancel(); } }} aria-label={ariaLabel} />;
-}
-
-/** Trello labels: read-only chips that turn into the label picker on click. Toggling labels only changes a local
- * buffer (no network call per click) — a single PATCH fires once, on "Done" or on clicking away, so picking several
- * labels costs one request instead of one per click. Renders read-only (no click handler) when `disabled`. */
-function InlineLabels({ value, options, projectId, onCommit, disabled, labels, local }) {
-  const [editing, setEditing] = useState(false);
-  const [buf, setBuf] = useState(value);
-  const boxRef = useRef(null);
-  const start = () => { if (disabled) return; setBuf(value); setEditing(true); };
-  const commit = () => {
-    setEditing(false);
-    const same = buf.length === value.length && [...buf].sort().join() === [...value].sort().join();
-    if (!same) onCommit(buf);
-  };
-  useEffect(() => {
-    if (!editing) return undefined;
-    const away = (e) => { if (boxRef.current && !boxRef.current.contains(e.target)) commit(); };
-    document.addEventListener('mousedown', away);
-    return () => document.removeEventListener('mousedown', away);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editing, buf]);
-  if (disabled || !editing) {
-    return (
-      <div onClick={disabled ? undefined : start} style={disabled ? undefined : { cursor: 'pointer' }} title={disabled ? undefined : 'Click to edit'}>
-        {labels?.length ? <LabelChips labels={labels} /> : <span className="faint">{disabled ? 'None' : 'Click to add labels'}</span>}
-      </div>
-    );
-  }
-  return (
-    <div ref={boxRef}>
-      <LabelPicker projectId={projectId} local={local} labels={options} value={buf} onChange={setBuf} />
-      <button type="button" className="btn sm primary" style={{ marginTop: 8 }} onClick={commit}><Check size={13} strokeWidth={3} /> Done</button>
-    </div>
-  );
 }
 
 /** Click the card number: three ready-to-copy versions of it (just the number, number + title, and a Markdown link back to this card). */
@@ -637,7 +602,7 @@ export default function TaskDrawer({ id, onClose }) {
         <div className="row" style={{ alignItems: 'center', gap: 12, minWidth: 0, flex: '1 1 auto', flexWrap: 'wrap' }}>
           <div style={{ flex: '0 1 auto', minWidth: 120, maxWidth: '100%' }}>
             <InlineText value={task.title} disabled={!canTitleEdit} required requiredMessage="Title is required" maxLength={200} ariaLabel="Title"
-              style={{ fontSize: 22, fontWeight: 700, margin: '8px 0 4px', display: 'block' }}
+              style={{ fontSize: 22, fontWeight: 700, margin: '8px 0 4px', display: 'block', overflowWrap: 'anywhere', wordBreak: 'break-word' }}
               inputStyle={{ fontSize: 19, fontWeight: 800, marginTop: 8, letterSpacing: '-0.02em' }}
               onCommit={(v) => patch({ title: v })} />
           </div>
@@ -804,16 +769,18 @@ export default function TaskDrawer({ id, onClose }) {
                 )}
                 {project?.trello && !isSub && (
                   <Field label="Labels" full>
-                    <InlineLabels labels={task.labels} value={(task.labels || []).map((l) => l.trelloId).filter(Boolean)}
-                      options={project.trello.labels} projectId={project.id} disabled={!canManage}
-                      onCommit={(v) => patch({ labelIds: v })} />
+                    {canManage
+                      ? <LabelPicker labels={project.trello.labels} value={(task.labels || []).map((l) => l.trelloId).filter(Boolean)}
+                          projectId={project.id} onChange={(v) => patch({ labelIds: v })} />
+                      : task.labels?.length ? <LabelChips labels={task.labels} /> : <span className="faint small">None</span>}
                   </Field>
                 )}
                 {project && !project.trello?.boardId && !isSub && (
                   <Field label="Labels" full>
-                    <InlineLabels local labels={task.labels} value={(task.labels || []).map((l) => l.trelloId).filter(Boolean)}
-                      options={project.labels || []} projectId={project.id} disabled={!canManage}
-                      onCommit={(v) => patch({ labelIds: v })} />
+                    {canManage
+                      ? <LabelPicker local labels={project.labels || []} value={(task.labels || []).map((l) => l.trelloId).filter(Boolean)}
+                          projectId={project.id} onChange={(v) => patch({ labelIds: v })} />
+                      : task.labels?.length ? <LabelChips labels={task.labels} /> : <span className="faint small">None</span>}
                   </Field>
                 )}
                 <Field label="Description" full hint={isSub ? 'Internal: never sent to Trello.' : task.trello?.kind === 'card' && !task.chronosOnly ? 'Same as the Trello card. The Work Scope list is built from the subtasks and their points; you edit the text above it.' : data.subtasks.length ? 'Internal: this ticket is not in Trello. The Work Scope list is built from the subtasks and their points; you edit the text above it.' : 'Internal: this ticket is not in Trello.'}>

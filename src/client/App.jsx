@@ -13,6 +13,7 @@ import Reports from './pages/Reports';
 import People from './pages/People';
 import Audit from './pages/Audit';
 import Settings from './pages/Settings';
+import TabTimerIndicator from './TabTimerIndicator';
 import { PageSkeleton } from './ui';
 
 function Gate({ need, children }) {
@@ -26,6 +27,7 @@ function Routed() {
   if (!user) return <Login />;
   return (
     <TimerProvider>
+      <TabTimerIndicator />
       <Routes>
         <Route element={<Layout />}>
           <Route index element={<Dashboard />} />

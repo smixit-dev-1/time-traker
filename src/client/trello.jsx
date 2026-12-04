@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
-import { AlertTriangle, Check, Download, ExternalLink, KeyRound, Link2, Plus, Trash2 } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AlertTriangle, Check, ChevronDown, Download, ExternalLink, KeyRound, Link2, Plus, Trash2 } from 'lucide-react';
 import { api, qs } from './api';
 import { useAuth, useConfirm, useTimer, useToast } from './context';
 import { Field, Modal, Select, Skeleton, useFetch } from './ui';
@@ -24,6 +25,8 @@ export function LabelChips({ labels = [] }) {
 
 /**
  * Pick labels from the board's labels (project.trello.labels). value = array of Trello label ids.
+ * A trigger button opens a floating, searchable list (so a workspace with many labels doesn't blow up the form) —
+ * same pattern as PeoplePicker. Selections are applied locally while open and committed once, when it closes.
  * With `projectId`, the owner also gets "+ New label": it is created in Chronos AND on the Trello board.
  */
 export function LabelPicker({ labels = [], value = [], onChange, projectId, local }) {
@@ -35,51 +38,119 @@ export function LabelPicker({ labels = [], value = [], onChange, projectId, loca
   const [name, setName] = useState('');
   const [color, setColor] = useState('blue');
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(value);
+  const [filter, setFilter] = useState('');
+  const wrap = useRef(null);
+  const listEl = useRef(null);
+  const [pos, setPos] = useState(null);
   const all = [...labels, ...extra.filter((e) => !labels.some((l) => l.id === e.id))];
   const canCreate = !!projectId && user?.role === 'owner';
-  const toggle = (id) => onChange(value.includes(id) ? value.filter((x) => x !== id) : [...value, id]);
+
+  useEffect(() => { if (!open) setDraft(value); }, [value, open]); // follow the saved value while the list is closed
+  const close = () => {
+    setOpen(false);
+    setCreating(false);
+    if (draft.join() !== value.join()) onChange(draft); // one save for the whole selection, not one per click
+  };
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (e) => { if (!wrap.current?.contains(e.target) && !listEl.current?.contains(e.target)) close(); };
+    const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); setDraft(value); setOpen(false); setCreating(false); } };
+    document.addEventListener('mousedown', away);
+    document.addEventListener('keydown', esc, true);
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc, true); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, draft]);
+  useLayoutEffect(() => {
+    if (!open) return undefined;
+    const place = () => {
+      const r = wrap.current?.getBoundingClientRect();
+      if (!r) return;
+      const w = Math.max(260, r.width);
+      const left = Math.min(Math.max(8, r.left), Math.max(8, window.innerWidth - w - 8));
+      const below = window.innerHeight - r.bottom - 14;
+      const above = r.top - 14;
+      const up = below < 220 && above > below; // little room underneath: open upward
+      const max = Math.max(160, Math.min(360, up ? above : below));
+      setPos({ left, width: w, max, ...(up ? { bottom: window.innerHeight - r.top + 6 } : { top: r.bottom + 6 }) });
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); setPos(null); };
+  }, [open]);
+
+  const toggleOpen = () => { if (open) return close(); setDraft(value); setFilter(''); setOpen(true); };
+  const toggle = (id) => setDraft((d) => (d.includes(id) ? d.filter((x) => x !== id) : [...d, id]));
+  const shown = draft.map((id) => all.find((l) => l.id === id)).filter(Boolean);
+  const q = filter.trim().toLowerCase();
+  const visible = q ? all.filter((l) => (l.name || l.color || '').toLowerCase().includes(q)) : all;
+
   const create = async () => {
     setBusy(true);
     try {
       const { label } = await api.post(`/projects/${projectId}/labels`, { name, color });
       setExtra((x) => [...x, label]);
-      onChange([...value, label.id]);
+      setDraft((d) => [...d, label.id]);
       setName(''); setCreating(false);
       toast.success('Label created', local ? 'It can now be used on every ticket of this workspace.' : 'It now exists in Chronos and on the Trello board.');
       bump();
     } catch (e) { toast.error('Could not create the label', e.message); } finally { setBusy(false); }
   };
+
   return (
-    <div>
-      <div className="row wrap" style={{ gap: 6 }}>
-        {!all.length && <span className="faint small">{local ? 'No labels yet.' : 'This board has no labels.'}</span>}
-        {all.map((l) => {
-          const on = value.includes(l.id);
-          return (
-            <button key={l.id} type="button" onClick={() => toggle(l.id)} aria-pressed={on} title={l.name || l.color}
-              className="lbl pick" style={{ '--c': labelColor(l.color), opacity: on ? 1 : 0.45, outline: on ? '2px solid var(--text)' : 'none', outlineOffset: 1 }}>
-              {on && <Check size={11} strokeWidth={3} />} {l.name || l.color}
-            </button>
-          );
-        })}
-        {canCreate && !creating && <button type="button" className="btn sm ghost" onClick={() => setCreating(true)}><Plus size={13} /> New label</button>}
-      </div>
-      {canCreate && creating && (
-        <div style={{ marginTop: 8, padding: 10, border: '1px solid var(--border)', borderRadius: 10 }}>
-          <input className="input sm" autoFocus maxLength={40} placeholder="Label name, e.g. Bug" value={name} onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && name.trim()) { e.preventDefault(); create(); } }} />
-          <div className="row wrap" style={{ gap: 6, margin: '8px 0' }}>
-            {Object.keys(COLORS).map((c) => (
-              <button key={c} type="button" title={c} aria-label={c} aria-pressed={color === c} onClick={() => setColor(c)}
-                style={{ width: 24, height: 24, borderRadius: 6, background: COLORS[c], border: 0, cursor: 'pointer', outline: color === c ? '2px solid var(--text)' : 'none', outlineOffset: 2 }} />
-            ))}
-          </div>
-          <div className="row" style={{ gap: 8 }}>
-            <button type="button" className="btn sm primary" onClick={create} disabled={busy || !name.trim()}>{busy ? 'Creating…' : 'Create label'}</button>
-            <button type="button" className="btn sm" onClick={() => setCreating(false)} disabled={busy}>Cancel</button>
-            {!local && <span className="xs faint">Also created on the Trello board.</span>}
-          </div>
-        </div>
+    <div ref={wrap} style={{ position: 'relative' }}>
+      <button type="button" className="input sm" onClick={toggleOpen} aria-haspopup="listbox" aria-expanded={open}
+        style={{ width: '100%', minHeight: 36, display: 'flex', alignItems: 'center', gap: 8, textAlign: 'left', cursor: 'pointer' }}>
+        {shown.length === 0
+          ? <span className="faint">{local ? 'No labels yet.' : 'Add labels'}</span>
+          : <span className="row wrap" style={{ gap: 4, flex: 1, minWidth: 0 }}>
+              {shown.slice(0, 4).map((l) => <span key={l.id} className="lbl" style={{ '--c': labelColor(l.color) }}>{l.name || l.color}</span>)}
+              {shown.length > 4 && <span className="xs faint">+{shown.length - 4}</span>}
+            </span>}
+        <ChevronDown size={14} style={{ marginLeft: 'auto', flex: 'none', opacity: 0.6 }} />
+      </button>
+      {open && pos && createPortal(
+        <div ref={listEl} role="listbox" aria-multiselectable="true" className="ppick-list"
+          style={{ position: 'fixed', left: pos.left, right: 'auto', top: pos.top ?? 'auto', bottom: pos.bottom ?? 'auto', width: pos.width, maxHeight: pos.max, zIndex: 1000, overflowY: 'auto' }}>
+          {all.length > 8 && (
+            <div style={{ padding: '2px 4px 6px' }}>
+              <input className="input sm" autoFocus placeholder="Search labels…" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ width: '100%' }} />
+            </div>
+          )}
+          {!all.length && <div className="faint small" style={{ padding: 10 }}>{local ? 'No labels yet.' : 'This board has no labels.'}</div>}
+          {all.length > 0 && !visible.length && <div className="faint small" style={{ padding: 10 }}>No labels match “{filter}”</div>}
+          {visible.map((l) => {
+            const on = draft.includes(l.id);
+            return (
+              <button key={l.id} type="button" role="option" aria-selected={on} className={on ? 'on' : ''} onClick={() => toggle(l.id)}>
+                <span aria-hidden="true" style={{ width: 14, height: 14, flex: 'none', borderRadius: 4, background: labelColor(l.color) }} />
+                <span className="ellipsis" style={{ flex: 1 }}>{l.name || l.color}</span>
+                {on && <Check size={14} strokeWidth={3} />}
+              </button>
+            );
+          })}
+          {canCreate && !creating && <button type="button" className="btn sm ghost" style={{ margin: 8 }} onClick={() => setCreating(true)}><Plus size={13} /> New label</button>}
+          {canCreate && creating && (
+            <div style={{ margin: 8, padding: 10, border: '1px solid var(--border)', borderRadius: 10 }}>
+              <input className="input sm" autoFocus maxLength={40} placeholder="Label name, e.g. Bug" value={name} onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && name.trim()) { e.preventDefault(); create(); } }} />
+              <div className="row wrap" style={{ gap: 6, margin: '8px 0' }}>
+                {Object.keys(COLORS).map((c) => (
+                  <button key={c} type="button" title={c} aria-label={c} aria-pressed={color === c} onClick={() => setColor(c)}
+                    style={{ width: 22, height: 22, borderRadius: 6, background: COLORS[c], border: 0, cursor: 'pointer', outline: color === c ? '2px solid var(--text)' : 'none', outlineOffset: 2 }} />
+                ))}
+              </div>
+              <div className="row" style={{ gap: 8 }}>
+                <button type="button" className="btn sm primary" onClick={create} disabled={busy || !name.trim()}>{busy ? 'Creating…' : 'Create label'}</button>
+                <button type="button" className="btn sm" onClick={() => setCreating(false)} disabled={busy}>Cancel</button>
+                {!local && <span className="xs faint">Also created on the Trello board.</span>}
+              </div>
+            </div>
+          )}
+        </div>,
+        document.body,
       )}
     </div>
   );

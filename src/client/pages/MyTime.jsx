@@ -189,9 +189,10 @@ export default function MyTime() {
                       <td className="small" style={{ whiteSpace: 'nowrap' }}>{e.workDate === today ? 'Today' : fmtDay(e.workDate)}</td>
                       {person !== 'me' && <td className="small" style={{ whiteSpace: 'nowrap' }}>{e.user?.name}</td>}
                       <td className="small" style={{ whiteSpace: 'nowrap' }}>
-                        {/* our ticket number, plus the Trello card number when the workspace is connected to Trello (subtasks: their main card's number) */}
-                        <span className="ticket on" style={{ marginLeft: 0 }}>{ticketLabel(e.task) || '—'}</span>
-                        {trelloNo(e.task) != null && <span className="ticket trello-no" title="Card number in Trello">Trello #{trelloNo(e.task)}</span>}
+                        {/* the Trello card number when the workspace is connected to Trello (subtasks: their main card's number); our own ticket number only otherwise */}
+                        {trelloNo(e.task) != null
+                          ? <span className="ticket trello-no" title="Card number in Trello">Trello #{trelloNo(e.task)}</span>
+                          : <span className="ticket on" style={{ marginLeft: 0 }}>{ticketLabel(e.task) || '—'}</span>}
                       </td>
                       <td style={{ maxWidth: 360 }}>
                         <div className="ellipsis small" style={{ fontWeight: 600, cursor: 'pointer' }} onClick={() => open(e.task.id)} title="Open the ticket">

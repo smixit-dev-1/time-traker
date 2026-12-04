@@ -43,11 +43,16 @@ function TaskCard({ t, subIds, onOpen, onDragStart, dragging, compact }) {
       {compact
         ? <LabelChips labels={t.labels} />
         : <><div className="row between"><PriorityBadge priority={t.priority} />{isRunning && <span className="chip danger"><span className="dot pulse" style={{ width: 6, height: 6 }} /> tracking</span>}</div><LabelChips labels={t.labels} /></>}
-      <div className="row" style={{ gap: 8, alignItems: 'center', margin: '6px 0 10px' }}>
-        <button className={`check card-check ${done ? 'on' : ''}`} onClick={toggleDone} aria-label={done ? 'Mark as not complete' : 'Mark as complete'} title={done ? 'Mark as not complete' : 'Mark as complete'}>
+      <div className="row" style={{ gap: 8, alignItems: 'flex-start', margin: '6px 0 10px' }}>
+        <button className={`check card-check ${done ? 'on' : ''}`} style={{ marginTop: 2 }} onClick={toggleDone} aria-label={done ? 'Mark as not complete' : 'Mark as complete'} title={done ? 'Mark as not complete' : 'Mark as complete'}>
           <Check size={12} strokeWidth={3} />
         </button>
-        <h4 style={{ margin: 0, textDecoration: done ? 'line-through' : 'none', opacity: done ? 0.6 : 1 }}>{t.ticketNumber && <span className="ticket">{ticketLabel(t)}</span>}{trelloNumber(t) != null && <span className="ticket trello-no" title="Card number in Trello">Trello #{trelloNumber(t)}</span>}{t.title}</h4>
+        <h4 className="tcard-title" style={{ margin: 0, textDecoration: done ? 'line-through' : 'none', opacity: done ? 0.6 : 1 }}>
+          {trelloNumber(t) != null
+            ? <span className="tcard-ticket-line"><span className="ticket trello-no" title="Card number in Trello">Trello #{trelloNumber(t)}</span></span>
+            : t.ticketNumber ? <span className="tcard-ticket-line"><span className="ticket">{ticketLabel(t)}</span></span> : null}
+          <span className="tcard-title-text">{t.title}</span>
+        </h4>
       </div>
       {pct != null && (
         <div style={{ marginBottom: 10 }}>
@@ -170,7 +175,7 @@ function ListView({ tasks, subsOf, onOpen }) {
                 <td style={{ paddingLeft: r.parent ? 44 : 14 }}>
                   <div className="row">
                     {!r.parent && subs.length > 0 ? <button className="btn ghost icon sm" onClick={(e) => { e.stopPropagation(); setOpenRows({ ...openRows, [t.id]: !ex }); }} aria-label="Toggle subtasks"><ChevronRight size={15} style={{ transform: ex ? 'rotate(90deg)' : 'none', transition: '.2s' }} /></button> : !r.parent && <span style={{ width: 28 }} />}
-                    <div>{r.ticketNumber && <span className="ticket">{ticketLabel(r)}</span>}{trelloNumber(r) != null && <span className="ticket trello-no" title="Card number in Trello">Trello #{trelloNumber(r)}</span>}<b style={{ fontWeight: r.parent ? 500 : 650 }}>{r.title}</b>{!r.parent && subs.length > 0 && <div className="xs faint">{r.totals.subtaskDone}/{r.totals.subtaskCount} subtasks</div>}</div>
+                    <div>{trelloNumber(r) != null ? <span className="ticket trello-no" title="Card number in Trello">Trello #{trelloNumber(r)}</span> : r.ticketNumber ? <span className="ticket">{ticketLabel(r)}</span> : null}<b style={{ fontWeight: r.parent ? 500 : 650 }}>{r.title}</b>{!r.parent && subs.length > 0 && <div className="xs faint">{r.totals.subtaskDone}/{r.totals.subtaskCount} subtasks</div>}</div>
                   </div>
                 </td>
                 <td><div className="row"><Avatar user={r.assignee} size={24} /><span className="small">{r.assignee?.name.split(' ')[0] || <span className="faint">Unassigned</span>}</span></div></td>

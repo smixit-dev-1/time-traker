@@ -496,8 +496,10 @@ hr.sep { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
 .tcard::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--pc, transparent); }
 .tcard:hover { transform: translateY(-2px); box-shadow: var(--shadow); border-color: var(--border-strong); }
 .tcard.dragging { opacity: 0.4; transform: rotate(2deg) scale(0.97); }
-.tcard h4 { display: flex; align-items: flex-start; font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.35; margin: 6px 0 10px; }
+.tcard h4 { display: block; font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.35; margin: 6px 0 10px; }
 .tcard h4 .ticket { margin-top: 0.2em; }
+.tcard-ticket-line { display: block; margin-bottom: 3px; }
+.tcard-title-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; text-overflow: ellipsis; }
 .tcard .meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; color: var(--text-3); }
 /* Trello-style board: lists + cards drawn on the app's own MD3 surface tokens, so the board matches the active theme. */
 .trello-shell { background: var(--surface-container-low); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 0 14px; min-height: 70vh; display: flex; flex-direction: column; }
@@ -571,7 +573,7 @@ hr.sep { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
 .check svg { display: block; }
 .check:hover { border-color: var(--success); }
 .check.on { background: var(--success); border-color: var(--success); color: var(--on-success); }
-.card-check { width: 17px; height: 17px; background: var(--surface-solid); opacity: 0; transition: opacity 0.12s, background 0.15s, border-color 0.15s; }
+.card-check { width: 17px; height: 17px; background: var(--surface-solid); opacity: 0.6; transition: opacity 0.12s, background 0.15s, border-color 0.15s; }
 .tcard:hover .card-check, .tcard .card-check.on, .tcard:focus-within .card-check { opacity: 1; }
 .board.trello .tcard .card-check { background: #1b1f22; border-color: #4a535c; }
 .timeline { position: relative; padding-left: 22px; }
