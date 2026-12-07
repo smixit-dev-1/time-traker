@@ -5,7 +5,7 @@ import { Check, Plus, Trash2, X, Clock, MessageSquare, History, ChevronRight, In
 import { api } from './api';
 import { getCachedTask, setCachedTask } from './taskCache';
 import { useAuth, useConfirm, useTimer, useTick, useToast } from './context';
-import { Avatar, Badge, Drawer, Empty, Field, Modal, Progress, PriorityBadge, Select, Skeleton, useFetch } from './ui';
+import { Avatar, Badge, Drawer, Empty, Field, Modal, Progress, PriorityBadge, Select, Skeleton, Tooltip, useFetch } from './ui';
 import { LabelChips, LabelPicker } from './trello';
 import { PeoplePicker, TimerButton, TimeEntryModal, TaskFormModal, DurationInput, useStatusChange, useLive, useForeignLive, LiveHM, CommentBody, TrelloImage } from './components';
 import CommentEditor from './CommentEditor';
@@ -52,7 +52,11 @@ function SubtaskEditModal({ sub, members, canAssign, onClose, onSaved }) {
     <Modal title={`Edit work scope · ${sub.ticketCode || ''}`} onClose={onClose}
       footer={<><button className="btn" onClick={onClose} disabled={busy}>Cancel</button><button className="btn primary" onClick={save} disabled={busy || !f.title.trim()}>{busy ? 'Saving…' : 'Save changes'}</button></>}>
       <div className="form-grid">
-        <Field label="Title" full><input className="input" autoFocus value={f.title} onChange={set('title')} onKeyDown={(e) => e.key === 'Enter' && f.title.trim() && !busy && save()} /></Field>
+        <Field label="Title" full>
+          <textarea className="textarea" autoFocus rows={2} style={{ minHeight: 'unset', resize: 'none', fontFamily: 'inherit' }}
+            value={f.title} onChange={set('title')}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (f.title.trim() && !busy) save(); } }} />
+        </Field>
         {canAssign && (
           <Field label="Assigned to"><Select value={f.assignee} onChange={set('assignee')}><option value="">Unassigned</option>{members.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</Select></Field>
         )}
@@ -837,7 +841,9 @@ export default function TaskDrawer({ id, onClose }) {
                       <button className={`check ${s.status === 'completed' ? 'on' : ''}`} disabled={!can.track || !(canManage || s.assignee?.id === user.id)}
                         onClick={(e) => { e.stopPropagation(); toggleSub(s); }} aria-label="Toggle complete"><Check size={13} strokeWidth={3} /></button>
                       <div className="grow">
-                        <div style={{ fontWeight: 600, textDecoration: s.status === 'completed' ? 'line-through' : 'none', opacity: s.status === 'completed' ? 0.6 : 1 }} className="ellipsis">{s.ticketCode && <span className="ticket">{s.ticketCode}</span>}{s.title}</div>
+                        <Tooltip text={s.title}>
+                          <div style={{ fontWeight: 600, textDecoration: s.status === 'completed' ? 'line-through' : 'none', opacity: s.status === 'completed' ? 0.6 : 1 }} className="ellipsis">{s.ticketCode && <span className="ticket">{s.ticketCode}</span>}{s.title}</div>
+                        </Tooltip>
                         <div className="xs faint">{STATUS[s.status].label}{s.deadline && ` · due ${fmtDate(s.deadline)}`} · Worked <LiveHM base={s.totals.direct} ids={s.id} />{s.totals.estimate != null && ` · Est. ${fmtHM(s.totals.estimate)}`}</div>
                       </div>
                       <Avatar user={s.assignee} size={26} />

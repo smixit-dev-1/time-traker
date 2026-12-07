@@ -44,6 +44,13 @@ export function ToastProvider({ children }) {
   }, []);
   toast.success = (t, m) => toast(t, { message: m, type: 'success' });
   toast.error = (t, m) => toast(t, { message: m, type: 'error', ms: 6500 });
+  // A click anywhere on the page dismisses whatever toasts are showing, not just a click on the toast itself.
+  useEffect(() => {
+    if (!items.length) return undefined;
+    const dismiss = () => setItems([]);
+    document.addEventListener('click', dismiss);
+    return () => document.removeEventListener('click', dismiss);
+  }, [items.length]);
   const confirm = useCallback((opts) => new Promise((resolve) => setDialog({ ...opts, resolve })), []);
   const value = useMemo(() => ({ toast, confirm }), [toast, confirm]);
   const close = (v) => { dialog.resolve(v); setDialog(null); setReason(''); };

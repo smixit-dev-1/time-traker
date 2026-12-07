@@ -18,7 +18,8 @@
     "reset-admin": "node src/server/reset-admin.js",
     "backfill-tickets": "node src/server/backfill-tickets.js",
     "db:export": "node scripts/db-export.mjs",
-    "db:import": "node scripts/db-import.mjs"
+    "db:import": "node scripts/db-import.mjs",
+    "google-drive-auth": "node scripts/google-drive-auth.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

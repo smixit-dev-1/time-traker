@@ -1,6 +1,6 @@
 import { after } from 'next/server.js'; // with .js: also loads outside the Next.js bundler (plain Node scripts / tests)
 import { Router } from '../router.js';
-import { Project, TrelloAccount } from '../models/index.js';
+import { Project, TrelloAccount, AuditEvent } from '../models/index.js';
 import { authenticate, requireRole, notFound, forbidden, bad, audit, canViewProject, isProjectManager } from '../util.js';
 import { tGet, trelloConfigured, tFetchFile, tCreateList, withProjectTrello, withTrelloAccount, withCreds } from '../trello.js';
 import { importBoard, pullBoard } from '../trelloSync.js';
@@ -206,6 +206,16 @@ trello.post('/projects/:id/sync', async (req, res) => {
   const result = await pullBoard(project, { userId: req.user._id, auto });
   const fresh = await Project.findById(project._id).select('trello.lastSyncAt trello.syncError');
   res.json({ result, lastSyncAt: fresh.trello.lastSyncAt, syncError: fresh.trello.syncError || null });
+});
+
+// Past sync runs for this project (time + status), newest first. Same people who can trigger a manual sync can see its history.
+trello.get('/projects/:id/sync-log', async (req, res) => {
+  const project = await Project.findById(req.params.id);
+  if (!project || !canViewProject(req.user, project)) throw notFound('Project not found');
+  if (!isProjectManager(req.user, project)) throw forbidden('Only the admin or this project’s manager can view sync history');
+  const events = await AuditEvent.find({ project: project._id, action: 'project.trello_sync' })
+    .populate('actor', 'name color').sort({ createdAt: -1 }).limit(50);
+  res.json(events);
 });
 
 // Create a new list on the linked Trello board (push direction). Managers/owners only.

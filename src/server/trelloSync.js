@@ -390,9 +390,14 @@ async function pullBoardAs(project, { userId, auto = false } = {}) {
       },
       ...(extra.length ? { $addToSet: { members: { $each: extra } } } : {}),
     });
+    await audit(userId ? { _id: userId } : null, 'project.trello_sync', 'Project', project,
+      `Synced with Trello: ${result.created} new, ${result.updated} updated, ${result.subtasks} checklist change${result.subtasks === 1 ? '' : 's'}`,
+      { project: project._id, status: 'success', auto, result });
     return result;
   } catch (e) {
     await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncError': String(e.message).slice(0, 200) } });
+    await audit(userId ? { _id: userId } : null, 'project.trello_sync', 'Project', project,
+      `Trello sync failed: ${e.message}`, { project: project._id, status: 'error', auto });
     throw e;
   } finally {
     clearInterval(heartbeat);

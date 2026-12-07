@@ -287,6 +287,24 @@ const reminderSchema = new Schema(
 reminderSchema.index({ date: 1, until: 1 });
 export const Reminder = model('Reminder', reminderSchema);
 
+// One row per database backup run (scheduled or manual). `date` is the company-timezone day it ran on, so the
+// daily scheduler can tell at a glance whether today's backup already succeeded.
+const backupLogSchema = new Schema(
+  {
+    date: { type: String, required: true, index: true }, // YYYY-MM-DD
+    status: { type: String, enum: ['success', 'error'], required: true },
+    trigger: { type: String, enum: ['scheduled', 'manual'], default: 'scheduled' },
+    fileName: String,
+    fileId: String, // Google Drive file id (null if Drive upload is not configured)
+    bytes: Number,
+    collections: Schema.Types.Mixed, // { collectionName: documentCount }
+    error: String,
+    triggeredBy: ref('User'), // null for the scheduled run
+  },
+  opts,
+);
+export const BackupLog = model('BackupLog', backupLogSchema);
+
 export const Notification = model(
   'Notification',
   new Schema(

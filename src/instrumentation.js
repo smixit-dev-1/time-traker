@@ -10,6 +10,8 @@ export async function register() {
     const { ensureTicketNumbers } = await import('./server/tickets.js');
     const n = await ensureTicketNumbers();
     if (n) console.log(`[seed] gave ticket numbers to ${n} existing tickets`);
+    const { scheduleBackups } = await import('./server/backup.js');
+    scheduleBackups(); // only fires while this process stays running (not on serverless hosting — see backup.js)
   } catch (e) {
     console.error('[seed] admin seeding failed:', e.message);
   }

@@ -1,4 +1,5 @@
 import { Children, isValidElement, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useLocation } from 'react-router-dom';
 import { X, Inbox, Check, Eye, EyeOff } from 'lucide-react';
 import { STATUS, PRIORITY, PROJECT_STATUS, APPROVAL } from './format';
@@ -299,5 +300,33 @@ export function Drawer({ onClose, header, children }) {
         <div className="drawer-body">{children}</div>
       </aside>
     </>
+  );
+}
+
+/** A styled tooltip (not the plain browser one): wraps long text at a sane width instead of running off-screen in one line. Shows on hover/focus, after a short delay. */
+export function Tooltip({ text, children, delay = 350 }) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState(null);
+  const wrap = useRef(null);
+  const timer = useRef(null);
+  const show = () => {
+    timer.current = setTimeout(() => {
+      const r = wrap.current?.getBoundingClientRect();
+      if (!r) return;
+      setPos({ left: Math.min(r.left, window.innerWidth - 300), top: r.bottom + 6 });
+      setOpen(true);
+    }, delay);
+  };
+  const hide = () => { clearTimeout(timer.current); setOpen(false); };
+  useEffect(() => () => clearTimeout(timer.current), []);
+  if (!text) return children;
+  return (
+    <div ref={wrap} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide} style={{ minWidth: 0 }}>
+      {children}
+      {open && pos && createPortal(
+        <div role="tooltip" className="tooltip" style={{ left: pos.left, top: pos.top }}>{text}</div>,
+        document.body,
+      )}
+    </div>
   );
 }

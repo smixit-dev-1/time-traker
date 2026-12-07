@@ -67,7 +67,7 @@ export function LabelPicker({ labels = [], value = [], onChange, projectId, loca
     const place = () => {
       const r = wrap.current?.getBoundingClientRect();
       if (!r) return;
-      const w = Math.max(260, r.width);
+      const w = r.width * 0.50;
       const left = Math.min(Math.max(8, r.left), Math.max(8, window.innerWidth - w - 8));
       const below = window.innerHeight - r.bottom - 14;
       const above = r.top - 14;
@@ -113,25 +113,13 @@ export function LabelPicker({ labels = [], value = [], onChange, projectId, loca
       </button>
       {open && pos && createPortal(
         <div ref={listEl} role="listbox" aria-multiselectable="true" className="ppick-list"
-          style={{ position: 'fixed', left: pos.left, right: 'auto', top: pos.top ?? 'auto', bottom: pos.bottom ?? 'auto', width: pos.width, maxHeight: pos.max, zIndex: 1000, overflowY: 'auto' }}>
-          {all.length > 8 && (
-            <div style={{ padding: '2px 4px 6px' }}>
-              <input className="input sm" autoFocus placeholder="Search labels…" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ width: '100%' }} />
+          style={{ position: 'fixed', left: pos.left, right: 'auto', top: pos.top ?? 'auto', bottom: pos.bottom ?? 'auto', width: pos.width, maxHeight: pos.max, zIndex: 1000, overflowY: 'auto', overflowX: 'hidden' }}>
+          {(all.length > 8 || (canCreate && !creating)) && (
+            <div className="row" style={{ padding: '2px 4px 6px', gap: 6, alignItems: 'center' }}>
+              {all.length > 8 && <input className="input sm" autoFocus placeholder="Search labels…" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ flex: '0 1 60%', minWidth: 0 }} />}
+              {canCreate && !creating && <button type="button" className="btn sm" style={{ flex: '0 1 40%', minWidth: 0, justifyContent: 'center', gap: 5, padding: '6px 8px' }} onClick={() => setCreating(true)}><Plus size={14} style={{ flex: 'none' }} /> New label</button>}
             </div>
           )}
-          {!all.length && <div className="faint small" style={{ padding: 10 }}>{local ? 'No labels yet.' : 'This board has no labels.'}</div>}
-          {all.length > 0 && !visible.length && <div className="faint small" style={{ padding: 10 }}>No labels match “{filter}”</div>}
-          {visible.map((l) => {
-            const on = draft.includes(l.id);
-            return (
-              <button key={l.id} type="button" role="option" aria-selected={on} className={on ? 'on' : ''} onClick={() => toggle(l.id)}>
-                <span aria-hidden="true" style={{ width: 14, height: 14, flex: 'none', borderRadius: 4, background: labelColor(l.color) }} />
-                <span className="ellipsis" style={{ flex: 1 }}>{l.name || l.color}</span>
-                {on && <Check size={14} strokeWidth={3} />}
-              </button>
-            );
-          })}
-          {canCreate && !creating && <button type="button" className="btn sm ghost" style={{ margin: 8 }} onClick={() => setCreating(true)}><Plus size={13} /> New label</button>}
           {canCreate && creating && (
             <div style={{ margin: 8, padding: 10, border: '1px solid var(--border)', borderRadius: 10 }}>
               <input className="input sm" autoFocus maxLength={40} placeholder="Label name, e.g. Bug" value={name} onChange={(e) => setName(e.target.value)}
@@ -149,6 +137,18 @@ export function LabelPicker({ labels = [], value = [], onChange, projectId, loca
               </div>
             </div>
           )}
+          {!all.length && <div className="faint small" style={{ padding: 10 }}>{local ? 'No labels yet.' : 'This board has no labels.'}</div>}
+          {all.length > 0 && !visible.length && <div className="faint small" style={{ padding: 10 }}>No labels match “{filter}”</div>}
+          {visible.map((l) => {
+            const on = draft.includes(l.id);
+            return (
+              <button key={l.id} type="button" role="option" aria-selected={on} className={on ? 'on' : ''} onClick={() => toggle(l.id)}>
+                <span aria-hidden="true" style={{ width: 14, height: 14, flex: 'none', borderRadius: 4, background: labelColor(l.color) }} />
+                <span className="ellipsis" style={{ flex: 1 }}>{l.name || l.color}</span>
+                {on && <Check size={14} strokeWidth={3} />}
+              </button>
+            );
+          })}
         </div>,
         document.body,
       )}

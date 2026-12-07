@@ -1,12 +1,48 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Plus, FolderKanban, RefreshCw, Search, ChevronDown } from 'lucide-react';
+import { Plus, FolderKanban, RefreshCw, History, Search, ChevronDown } from 'lucide-react';
 import ProjectDetail from './ProjectDetail';
 import { api } from '../api';
 import { PeoplePicker } from '../components';
 import { useAuth, useTimer, useToast } from '../context';
 import { ErrorState, Empty, Field, Modal, Select, Skeleton, useFetch } from '../ui';
-import { PROJECT_STATUS, toInputDate } from '../format';
+import { PROJECT_STATUS, fmtDateY, fmtTime, toInputDate } from '../format';
+
+/** "Sync now" opens this: past sync runs for the current project (time + status), newest first. */
+function SyncHistoryModal({ projectId, onClose }) {
+  const { data, error } = useFetch(() => api.get(`/trello/projects/${projectId}/sync-log`), [projectId]);
+  return (
+    <Modal title="Sync history" onClose={onClose} wide>
+      {error ? <p className="muted">{error.message}</p>
+        : !data ? <Skeleton h={120} />
+        : data.length === 0 ? <p className="muted">No syncs yet.</p>
+        : (
+          <div className="table-wrap" style={{ maxHeight: 360, overflowY: 'auto' }}><table className="table">
+            <thead><tr><th>When</th><th>By</th><th>Result</th><th>Status</th></tr></thead>
+            <tbody>
+              {data.map((e) => {
+                const failed = e.meta?.status === 'error';
+                return (
+                  <tr key={e.id}>
+                    <td className="small" style={{ whiteSpace: 'nowrap' }}>{fmtDateY(e.createdAt)} · {fmtTime(e.createdAt)}</td>
+                    <td className="small">{e.actor ? e.actor.name : 'Automatic'}</td>
+                    <td className="small" style={{ overflowWrap: 'anywhere' }}>{e.summary}</td>
+                    <td>
+                      <span className="chip" style={failed
+                        ? { color: 'var(--danger)', borderColor: 'rgba(248,113,113,.4)', background: 'rgba(248,113,113,.1)' }
+                        : { color: 'var(--success)', borderColor: 'rgba(34,197,94,.4)', background: 'rgba(34,197,94,.1)' }}>
+                        {failed ? 'Failed' : 'Success'}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table></div>
+        )}
+    </Modal>
+  );
+}
 
 export const PALETTE = ['#5468ff', '#8f7bff', '#d874c6', '#e5484d', '#e08a2b', '#3fb950', '#1e9b7a', '#0a84ff'];
 
@@ -133,6 +169,7 @@ export default function Projects() {
   const [picked, setPicked] = useState(remembered);
   const [syncing, setSyncing] = useState(false);
   const [syncTick, setSyncTick] = useState(0);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const list = useMemo(() => [...(data || [])].sort((x, y) => (x.status === 'archived') - (y.status === 'archived')), [data]);
   const sel = list.find((p) => p.id === picked)?.id || list[0]?.id || '';
@@ -156,11 +193,15 @@ export default function Projects() {
         <div><h1>Projects</h1><p>{data ? `${data.length} project${data.length === 1 ? '' : 's'} you have access to` : 'Loading…'}</p></div>
         {data && list.length > 0 && <div style={{ flex: '1 1 260px', minWidth: 220, maxWidth: 520 }}><ProjectPicker projects={list} selected={sel} onPick={choose} /></div>}
         {can.manage && (
-          <div className="row">
-            <button className="btn" onClick={syncNow} disabled={syncing || !canSync} title={!cur?.trello ? 'This project is not linked to a Trello board' : !canSync ? 'Only the admin or this project’s manager can sync' : cur.trello.syncError || 'Pulls changes from Trello now. It also refreshes by itself every minute.'}><RefreshCw size={16} className={syncing ? 'spin' : ''} /> Sync now</button>
+          <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+            {cur?.trello && canSync && <button className="btn ghost" onClick={() => setHistoryOpen(true)} disabled={syncing}><History size={16} /> Sync history</button>}
+            <button className="btn" onClick={syncNow} disabled={syncing || !canSync} title={!cur?.trello ? 'This project is not linked to a Trello board' : !canSync ? 'Only the admin or this project’s manager can sync' : syncing ? 'Sync in progress…' : cur.trello.syncError || 'Pulls changes from Trello now. It also refreshes by itself every minute.'}>
+              <RefreshCw size={16} className={syncing ? 'spin' : ''} /> {syncing ? 'Syncing…' : 'Sync now'}
+            </button>
           </div>
         )}
       </div>
+      {historyOpen && <SyncHistoryModal projectId={sel} onClose={() => setHistoryOpen(false)} />}
 
       {!data ? <Skeleton h={250} /> : list.length === 0 ? (
         <div className="card"><Empty icon={FolderKanban} title="No projects yet"

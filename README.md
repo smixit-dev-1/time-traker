@@ -47,3 +47,8 @@ Then invite everyone else from the **People** page.
 - Timer state and timestamps are authoritative on the server (UTC); durations are stored in whole seconds. A database-level unique index guarantees at most one running timer per user.
 - The API connection to MongoDB is cached per server instance, so it is serverless-friendly.
 - Back up MongoDB regularly and test restores (Atlas has built-in backups).
+
+## Daily backup to Google Drive
+Set `ENABLE_DB_BACKUP=true` plus the `GOOGLE_OAUTH_*` / `GOOGLE_DRIVE_BACKUP_FOLDER_ID` vars (see `.env.example` for the full setup, including the one-time `npm run google-drive-auth` step) and the server dumps every collection daily, gzips it into one file, and uploads it to that Drive folder. Status is at **Settings → Backups** (owner only), which also has a "Back up now" button. Backups use OAuth (not a Service Account) because a Service Account has no storage quota on a personal (non-Workspace) Google Drive.
+
+The daily trigger (`src/server/backup.js`, started from `src/instrumentation.js`) is an in-process timer — it only fires while the Node server itself stays running (`npm start` on a VM/container, or `npm run dev`). **On Vercel (or any serverless host) nothing stays running between requests**, so the timer never fires there; instead, add a [Vercel Cron Job](https://vercel.com/docs/cron-jobs) that calls `POST /api/backups/run` (with a valid owner session, or add your own cron-secret check) once a day.

@@ -1,9 +1,42 @@
 import { useState } from 'react';
-import { KeyRound, Palette, Sun, Moon, Globe } from 'lucide-react';
+import { KeyRound, Palette, Sun, Moon, Globe, CloudBackup, RefreshCw } from 'lucide-react';
 import { api } from '../api';
 import { useAuth, useTheme, useToast } from '../context';
-import { Avatar, Field, PasswordInput } from '../ui';
-import { ROLE_LABEL } from '../format';
+import { Avatar, Field, PasswordInput, useFetch } from '../ui';
+import { ROLE_LABEL, ago } from '../format';
+
+/** Owner-only: when the last daily backup ran, and a button to run one on demand. */
+function BackupsCard() {
+  const toast = useToast();
+  const { data, reload } = useFetch(() => api.get('/backups'), []);
+  const [running, setRunning] = useState(false);
+  const runNow = async () => {
+    setRunning(true);
+    try {
+      const r = await api.post('/backups/run');
+      toast.success('Backup complete', r.uploadedToDrive ? `Uploaded ${r.fileName} to Drive.` : `${r.fileName} created (Drive upload not configured).`);
+      reload();
+    } catch (e) { toast.error('Backup failed', e.message); } finally { setRunning(false); }
+  };
+  const last = data?.logs?.[0];
+  if (data && !data.enabled) {
+    return (
+      <div className="card">
+        <div className="card-title"><h3><CloudBackup size={16} style={{ verticalAlign: -3 }} /> Database Backups</h3></div>
+        <p className="muted small">Backups are off in this environment. They only run where <code>ENABLE_DB_BACKUP=true</code> is set — normally production only, so a staging database is never backed up by mistake.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="card">
+      <div className="card-title"><h3><CloudBackup size={16} style={{ verticalAlign: -3 }} /> Database Backups</h3></div>
+      <div className="row between" style={{ alignItems: 'center' }}>
+        <span className="small faint">{last ? `Last run ${ago(last.createdAt)} · ${last.status === 'success' ? 'succeeded' : 'failed'}` : 'No backups yet — runs daily on its own'}</span>
+        <button className="btn sm" onClick={runNow} disabled={running}><RefreshCw size={14} className={running ? 'spin' : ''} /> {running ? 'Running…' : 'Back up now'}</button>
+      </div>
+    </div>
+  );
+}
 
 export default function Settings() {
   const { user, logout } = useAuth();
@@ -34,6 +67,7 @@ export default function Settings() {
               <button className={`btn ${theme === 'light' ? 'primary' : ''}`} onClick={() => theme !== 'light' && toggle()}><Sun size={16} /> Light</button>
             </div>
           </div>
+          {user.role === 'owner' && <BackupsCard />}
         </div>
         <div className="card">
           <div className="card-title"><h3><KeyRound size={16} style={{ verticalAlign: -3 }} /> Change password</h3></div>
