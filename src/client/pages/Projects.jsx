@@ -8,18 +8,31 @@ import { useAuth, useTimer, useToast } from '../context';
 import { ErrorState, Empty, Field, Modal, Select, Skeleton, useFetch } from '../ui';
 import { PROJECT_STATUS, fmtDateY, fmtTime, toInputDate } from '../format';
 
-/** "Sync now" opens this: past sync runs for the current project (time + status), newest first. */
-function SyncHistoryModal({ projectId, onClose }) {
+/** "Sync now" opens this: past sync runs for the current project (time + status), newest first. `syncingSince` (if set) shows a live "Running" row on top — the sync in progress hasn't logged anything yet, so it isn't in `data`. */
+function SyncHistoryModal({ projectId, syncingSince, onClose }) {
   const { data, error } = useFetch(() => api.get(`/trello/projects/${projectId}/sync-log`), [projectId]);
+  const empty = data && data.length === 0 && !syncingSince;
   return (
     <Modal title="Sync history" onClose={onClose} wide>
       {error ? <p className="muted">{error.message}</p>
         : !data ? <Skeleton h={120} />
-        : data.length === 0 ? <p className="muted">No syncs yet.</p>
+        : empty ? <p className="muted">No syncs yet.</p>
         : (
           <div className="table-wrap" style={{ maxHeight: 360, overflowY: 'auto' }}><table className="table">
             <thead><tr><th>When</th><th>By</th><th>Result</th><th>Status</th></tr></thead>
             <tbody>
+              {syncingSince && (
+                <tr>
+                  <td className="small" style={{ whiteSpace: 'nowrap' }}>{fmtDateY(syncingSince)} · {fmtTime(syncingSince)}</td>
+                  <td className="small">—</td>
+                  <td className="small">Pulling changes from Trello…</td>
+                  <td>
+                    <span className="chip" style={{ color: 'var(--primary)', borderColor: 'rgba(124,124,255,.4)', background: 'rgba(124,124,255,.1)' }}>
+                      <RefreshCw size={11} className="spin" style={{ marginRight: 4 }} /> Running
+                    </span>
+                  </td>
+                </tr>
+              )}
               {data.map((e) => {
                 const failed = e.meta?.status === 'error';
                 return (
@@ -175,6 +188,8 @@ export default function Projects() {
   const sel = list.find((p) => p.id === picked)?.id || list[0]?.id || '';
   const cur = list.find((p) => p.id === sel);
   const canSync = !!cur?.trello && (can.owner || cur.manager?.id === user.id);
+  const serverSyncing = !!cur?.trello?.syncing; // a sync already running elsewhere (auto-refresh, another tab/device) — not just this click
+  const busy = syncing || serverSyncing;
   const syncNow = async () => {
     setSyncing(true);
     try {
@@ -194,14 +209,14 @@ export default function Projects() {
         {data && list.length > 0 && <div style={{ flex: '1 1 260px', minWidth: 220, maxWidth: 520 }}><ProjectPicker projects={list} selected={sel} onPick={choose} /></div>}
         {can.manage && (
           <div className="row" style={{ gap: 8, alignItems: 'center' }}>
-            {cur?.trello && canSync && <button className="btn ghost" onClick={() => setHistoryOpen(true)} disabled={syncing}><History size={16} /> Sync history</button>}
-            <button className="btn" onClick={syncNow} disabled={syncing || !canSync} title={!cur?.trello ? 'This project is not linked to a Trello board' : !canSync ? 'Only the admin or this project’s manager can sync' : syncing ? 'Sync in progress…' : cur.trello.syncError || 'Pulls changes from Trello now. It also refreshes by itself every minute.'}>
-              <RefreshCw size={16} className={syncing ? 'spin' : ''} /> {syncing ? 'Syncing…' : 'Sync now'}
+            {cur?.trello && canSync && <button className="btn ghost" onClick={() => setHistoryOpen(true)}><History size={16} /> Sync history</button>}
+            <button className="btn" onClick={syncNow} disabled={busy || !canSync} title={!cur?.trello ? 'This project is not linked to a Trello board' : !canSync ? 'Only the admin or this project’s manager can sync' : busy ? 'Sync in progress…' : cur.trello.syncError || 'Pulls changes from Trello now. It also refreshes by itself every minute.'}>
+              <RefreshCw size={16} className={busy ? 'spin' : ''} /> {busy ? 'Syncing…' : 'Sync now'}
             </button>
           </div>
         )}
       </div>
-      {historyOpen && <SyncHistoryModal projectId={sel} onClose={() => setHistoryOpen(false)} />}
+      {historyOpen && <SyncHistoryModal projectId={sel} syncingSince={cur?.trello?.syncing} onClose={() => setHistoryOpen(false)} />}
 
       {!data ? <Skeleton h={250} /> : list.length === 0 ? (
         <div className="card"><Empty icon={FolderKanban} title="No projects yet"
