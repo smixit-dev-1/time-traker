@@ -287,12 +287,15 @@ const reminderSchema = new Schema(
 reminderSchema.index({ date: 1, until: 1 });
 export const Reminder = model('Reminder', reminderSchema);
 
-// One row per database backup run (scheduled or manual). `date` is the company-timezone day it ran on, so the
-// daily scheduler can tell at a glance whether today's backup already succeeded.
+// One row per database backup run (scheduled or manual). `date` is the company-timezone day it ran on. A scheduled
+// run first inserts a 'running' row to atomically claim that day (the unique index below makes a second concurrent
+// claim fail outright) before doing any work — on serverless hosting, more than one instance can independently
+// decide "it's time to back up" around the same moment, and only the index (not a slower read-then-act check) can
+// stop them from all running at once.
 const backupLogSchema = new Schema(
   {
-    date: { type: String, required: true, index: true }, // YYYY-MM-DD
-    status: { type: String, enum: ['success', 'error'], required: true },
+    date: { type: String, required: true }, // YYYY-MM-DD (indexed below, scoped to scheduled runs)
+    status: { type: String, enum: ['running', 'success', 'error'], required: true },
     trigger: { type: String, enum: ['scheduled', 'manual'], default: 'scheduled' },
     fileName: String,
     fileId: String, // Google Drive file id (null if Drive upload is not configured)
@@ -303,6 +306,7 @@ const backupLogSchema = new Schema(
   },
   opts,
 );
+backupLogSchema.index({ date: 1 }, { unique: true, partialFilterExpression: { trigger: 'scheduled' } }); // at most one scheduled run per day, across every instance
 export const BackupLog = model('BackupLog', backupLogSchema);
 
 export const Notification = model(

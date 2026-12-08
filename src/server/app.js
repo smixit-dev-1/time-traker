@@ -8,7 +8,7 @@ import { timer, timeEntries } from './routes/time.js';
 import { dashboard, reports, notifications, auditLog } from './routes/insights.js';
 import { trello } from './routes/trello.js';
 import { reminders } from './routes/reminders.js';
-import { backups } from './routes/backups.js';
+import { backups, backupCron } from './routes/backups.js';
 import { COMPANY_TZ } from './util.js';
 
 const root = Router();
@@ -25,6 +25,7 @@ root.use('/audit', auditLog);
 root.use('/trello', trello);
 root.use('/reminders', reminders);
 root.use('/backups', backups);
+root.use('/cron', backupCron);
 
 function errorResponse(res, err) {
   if (err.name === 'ValidationError') return res.status(400).json({ error: Object.values(err.errors)[0].message });
