@@ -405,7 +405,7 @@ async function pullBoardAs(project, { userId, auto = false } = {}) {
   }
 }
 
-const COMMENT_CONCURRENCY = 3;
+const COMMENT_CONCURRENCY = 6; // still well under Trello's ~100 requests/10s limit; higher = less wall-clock time on a big first sync, which matters now that it has to fit in Vercel's 60s cap
 
 /**
  * Create a Chronos project from a Trello board and pull everything into it.
