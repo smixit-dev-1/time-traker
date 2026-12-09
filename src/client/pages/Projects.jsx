@@ -188,7 +188,10 @@ export default function Projects() {
   const sel = list.find((p) => p.id === picked)?.id || list[0]?.id || '';
   const cur = list.find((p) => p.id === sel);
   const canSync = !!cur?.trello && (can.owner || cur.manager?.id === user.id);
-  const serverSyncing = !!cur?.trello?.syncing; // a sync already running elsewhere (auto-refresh, another tab/device) — not just this click
+  // A sync running elsewhere (auto-refresh, another tab/device) — not just this click. Matches the server's own
+  // staleness rule (trelloSync.js): a lock older than 2 minutes is treated as crashed, not actually running, so a
+  // sync that died mid-run (e.g. killed by a serverless time limit) without clearing it never shows as stuck forever.
+  const serverSyncing = !!cur?.trello?.syncing && Date.now() - new Date(cur.trello.syncing).getTime() < 120000;
   const busy = syncing || serverSyncing;
   const syncNow = async () => {
     setSyncing(true);
@@ -216,7 +219,7 @@ export default function Projects() {
           </div>
         )}
       </div>
-      {historyOpen && <SyncHistoryModal projectId={sel} syncingSince={cur?.trello?.syncing} onClose={() => setHistoryOpen(false)} />}
+      {historyOpen && <SyncHistoryModal projectId={sel} syncingSince={serverSyncing ? cur.trello.syncing : null} onClose={() => setHistoryOpen(false)} />}
 
       {!data ? <Skeleton h={250} /> : list.length === 0 ? (
         <div className="card"><Empty icon={FolderKanban} title="No projects yet"
