@@ -8,10 +8,21 @@ import { useAuth, useTimer, useToast } from '../context';
 import { ErrorState, Empty, Field, Modal, Select, Skeleton, useFetch } from '../ui';
 import { PROJECT_STATUS, fmtDateY, fmtTime, toInputDate } from '../format';
 
-/** "Sync now" opens this: past sync runs for the current project (time + status), newest first. `syncingSince` (if set) shows a live "Running" row on top — the sync in progress hasn't logged anything yet, so it isn't in `data`. */
-function SyncHistoryModal({ projectId, syncingSince, onClose }) {
-  const { data, error } = useFetch(() => api.get(`/trello/projects/${projectId}/sync-log`), [projectId]);
-  const empty = data && data.length === 0 && !syncingSince;
+/**
+ * "Sync now" opens this: past sync runs for the current project (time + status), newest first, plus a live
+ * "Running" row when one is in progress right now. Both come from the server (`project.trello.syncing`, the
+ * actual lock, and the AuditEvent log) — not guessed from the client's own state — so it's correct no matter who
+ * or what started the sync (your own click, another tab/device, or the automatic background refresh). While a
+ * sync is running, this polls every 5s so the row updates to its real result on its own once it finishes.
+ */
+function SyncHistoryModal({ projectId, onClose }) {
+  const { data, error, reload } = useFetch(() => api.get(`/trello/projects/${projectId}/sync-log`), [projectId]);
+  useEffect(() => {
+    if (!data?.running) return undefined;
+    const t = setInterval(reload, 5000);
+    return () => clearInterval(t);
+  }, [data?.running, reload]);
+  const empty = data && data.events.length === 0 && !data.running;
   return (
     <Modal title="Sync history" onClose={onClose} wide>
       {error ? <p className="muted">{error.message}</p>
@@ -21,9 +32,9 @@ function SyncHistoryModal({ projectId, syncingSince, onClose }) {
           <div className="table-wrap" style={{ maxHeight: 360, overflowY: 'auto' }}><table className="table">
             <thead><tr><th>When</th><th>By</th><th>Result</th><th>Status</th></tr></thead>
             <tbody>
-              {syncingSince && (
+              {data.running && (
                 <tr>
-                  <td className="small" style={{ whiteSpace: 'nowrap' }}>{fmtDateY(syncingSince)} · {fmtTime(syncingSince)}</td>
+                  <td className="small" style={{ whiteSpace: 'nowrap' }}>{fmtDateY(data.running)} · {fmtTime(data.running)}</td>
                   <td className="small">—</td>
                   <td className="small">Pulling changes from Trello…</td>
                   <td>
@@ -33,7 +44,7 @@ function SyncHistoryModal({ projectId, syncingSince, onClose }) {
                   </td>
                 </tr>
               )}
-              {data.map((e) => {
+              {data.events.map((e) => {
                 const failed = e.meta?.status === 'error';
                 return (
                   <tr key={e.id}>
@@ -219,7 +230,7 @@ export default function Projects() {
           </div>
         )}
       </div>
-      {historyOpen && <SyncHistoryModal projectId={sel} syncingSince={serverSyncing ? cur.trello.syncing : null} onClose={() => setHistoryOpen(false)} />}
+      {historyOpen && <SyncHistoryModal projectId={sel} onClose={() => setHistoryOpen(false)} />}
 
       {!data ? <Skeleton h={250} /> : list.length === 0 ? (
         <div className="card"><Empty icon={FolderKanban} title="No projects yet"

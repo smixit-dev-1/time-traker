@@ -208,14 +208,21 @@ trello.post('/projects/:id/sync', async (req, res) => {
   res.json({ result, lastSyncAt: fresh.trello.lastSyncAt, syncError: fresh.trello.syncError || null });
 });
 
-// Past sync runs for this project (time + status), newest first. Same people who can trigger a manual sync can see its history.
+// Past sync runs for this project (time + status), newest first, plus whether one is running right now — read
+// straight from the project document (the actual lock trelloSync.js holds), not guessed from stale client state,
+// so it's correct the instant any sync starts (your own click, another tab/device, or the daily auto-refresh) and
+// self-corrects once it ends (completes, fails, or — per the same 2-minute rule trelloSync.js itself uses — is
+// abandoned, e.g. killed by a serverless time limit before it could clear the lock).
+// Same people who can trigger a manual sync can see its history.
 trello.get('/projects/:id/sync-log', async (req, res) => {
   const project = await Project.findById(req.params.id);
   if (!project || !canViewProject(req.user, project)) throw notFound('Project not found');
   if (!isProjectManager(req.user, project)) throw forbidden('Only the admin or this project’s manager can view sync history');
   const events = await AuditEvent.find({ project: project._id, action: 'project.trello_sync' })
     .populate('actor', 'name color').sort({ createdAt: -1 }).limit(50);
-  res.json(events);
+  const syncing = project.trello?.syncing;
+  const running = syncing && Date.now() - new Date(syncing).getTime() < 120000 ? syncing : null;
+  res.json({ running, events });
 });
 
 // Create a new list on the linked Trello board (push direction). Managers/owners only.
