@@ -258,7 +258,23 @@ async function pullComments(task, card, ctx) {
  * Pull the board: create / update tasks for cards (checklist items are not imported).
  * `auto` calls (background refresh) are skipped when a sync ran in the last 30 s.
  */
-export const pullBoard = (project, opts = {}) => withProjectTrello(project, () => pullBoardAs(project, opts)); // as the board's own Trello account
+export async function pullBoard(project, opts = {}) {
+  try {
+    return await withProjectTrello(project, () => pullBoardAs(project, opts)); // as the board's own Trello account
+  } catch (e) {
+    // Failures that happen before the pull starts (e.g. the project's Trello account cannot be used) were never recorded,
+    // so Sync history stayed empty. Record them here. A failure already recorded inside the pull is marked and skipped.
+    // A background (auto) refresh that fails with the same message as last time is not recorded again: it would add one row a minute.
+    const msg = String(e.message).slice(0, 200);
+    const repeat = opts.auto && project.trello?.syncError === msg;
+    if (!e.syncLogged && !repeat) {
+      await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncError': msg } }).catch(() => {});
+      await audit(opts.userId ? { _id: opts.userId } : null, 'project.trello_sync', 'Project', project, `Trello sync failed: ${e.message}`,
+        { project: project._id, status: 'error', auto: !!opts.auto }).catch(() => {});
+    }
+    throw e;
+  }
+}
 
 // A pull that is stuck (a stalled database or network call) used to keep its lock fresh forever, so the button said
 // "Syncing…" for hours and every automatic refresh was skipped as "busy". After this long the run is given up on:
@@ -276,6 +292,7 @@ async function pullBoardAs(project, opts = {}) {
     if (run.stopped && run.locked) {
       await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncing': null, 'trello.syncError': e.message } }).catch(() => {});
       await audit(opts.userId ? { _id: opts.userId } : null, 'project.trello_sync', 'Project', project, `Trello sync failed: ${e.message}`, { project: project._id, status: 'error', auto: !!opts.auto }).catch(() => {});
+      e.syncLogged = true;
     }
     throw e;
   } finally {
@@ -425,6 +442,7 @@ async function pullBoardCore(project, { userId, auto = false } = {}, run) {
     await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncError': String(e.message).slice(0, 200) } });
     await audit(userId ? { _id: userId } : null, 'project.trello_sync', 'Project', project,
       `Trello sync failed: ${e.message}`, { project: project._id, status: 'error', auto });
+    e.syncLogged = true; // already in Sync history: pullBoard must not add it again
     throw e;
   } finally {
     clearInterval(heartbeat);
