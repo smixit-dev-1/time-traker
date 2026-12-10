@@ -30,11 +30,13 @@ function SyncHistoryModal({ projectId, onClose }) {
         : empty ? <p className="muted">No syncs yet.</p>
         : (
           <div className="table-wrap" style={{ maxHeight: 360, overflowY: 'auto' }}><table className="table">
-            <thead><tr><th>When</th><th>By</th><th>Result</th><th>Status</th></tr></thead>
+            <thead><tr><th>Started</th><th>Ended</th><th>Took</th><th>By</th><th>Result</th><th>Status</th></tr></thead>
             <tbody>
               {data.running && (
                 <tr>
                   <td className="small" style={{ whiteSpace: 'nowrap' }}>{fmtDateY(data.running)} · {fmtTime(data.running)}</td>
+                  <td className="small">—</td>
+                  <td className="small">—</td>
                   <td className="small">—</td>
                   <td className="small">Pulling changes from Trello…</td>
                   <td>
@@ -46,9 +48,14 @@ function SyncHistoryModal({ projectId, onClose }) {
               )}
               {data.events.map((e) => {
                 const failed = e.meta?.status === 'error';
+                const started = e.meta?.startedAt; // older records were saved without it
+                const ended = e.meta?.endedAt || e.createdAt;
+                const secs = started ? Math.max(0, Math.round((new Date(ended) - new Date(started)) / 1000)) : null;
                 return (
                   <tr key={e.id}>
-                    <td className="small" style={{ whiteSpace: 'nowrap' }}>{fmtDateY(e.createdAt)} · {fmtTime(e.createdAt)}</td>
+                    <td className="small" style={{ whiteSpace: 'nowrap' }}>{started ? `${fmtDateY(started)} · ${fmtTime(started)}` : '—'}</td>
+                    <td className="small" style={{ whiteSpace: 'nowrap' }}>{fmtDateY(ended)} · {fmtTime(ended)}</td>
+                    <td className="small" style={{ whiteSpace: 'nowrap' }}>{secs == null ? '—' : secs >= 60 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${secs}s`}</td>
                     <td className="small">{e.actor ? e.actor.name : 'Automatic'}</td>
                     <td className="small" style={{ overflowWrap: 'anywhere' }}>{e.summary}</td>
                     <td>

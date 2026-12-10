@@ -259,6 +259,7 @@ async function pullComments(task, card, ctx) {
  * `auto` calls (background refresh) are skipped when a sync ran in the last 30 s.
  */
 export async function pullBoard(project, opts = {}) {
+  opts = { ...opts, startedAt: new Date() }; // kept in every Sync history record (with the end time) so a run's length is visible
   try {
     return await withProjectTrello(project, () => pullBoardAs(project, opts)); // as the board's own Trello account
   } catch (e) {
@@ -270,7 +271,7 @@ export async function pullBoard(project, opts = {}) {
     if (!e.syncLogged && !repeat) {
       await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncError': msg } }).catch(() => {});
       await audit(opts.userId ? { _id: opts.userId } : null, 'project.trello_sync', 'Project', project, `Trello sync failed: ${e.message}`,
-        { project: project._id, status: 'error', auto: !!opts.auto }).catch(() => {});
+        { project: project._id, status: 'error', auto: !!opts.auto, startedAt: opts.startedAt, endedAt: new Date() }).catch(() => {});
     }
     throw e;
   }
@@ -291,7 +292,7 @@ async function pullBoardAs(project, opts = {}) {
   } catch (e) {
     if (run.stopped && run.locked) {
       await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncing': null, 'trello.syncError': e.message } }).catch(() => {});
-      await audit(opts.userId ? { _id: opts.userId } : null, 'project.trello_sync', 'Project', project, `Trello sync failed: ${e.message}`, { project: project._id, status: 'error', auto: !!opts.auto }).catch(() => {});
+      await audit(opts.userId ? { _id: opts.userId } : null, 'project.trello_sync', 'Project', project, `Trello sync failed: ${e.message}`, { project: project._id, status: 'error', auto: !!opts.auto, startedAt: opts.startedAt, endedAt: new Date() }).catch(() => {});
       e.syncLogged = true;
     }
     throw e;
@@ -299,7 +300,7 @@ async function pullBoardAs(project, opts = {}) {
     clearTimeout(timer);
   }
 }
-async function pullBoardCore(project, { userId, auto = false } = {}, run) {
+async function pullBoardCore(project, { userId, auto = false, startedAt } = {}, run) {
   const t = project.trello;
   if (!t?.boardId) throw bad('This project is not linked to a Trello board');
   if (auto && t.lastSyncAt && Date.now() - new Date(t.lastSyncAt).getTime() < 30000) return { skipped: 'recent' };
@@ -435,13 +436,13 @@ async function pullBoardCore(project, { userId, auto = false } = {}, run) {
     });
     await audit(userId ? { _id: userId } : null, 'project.trello_sync', 'Project', project,
       `Synced with Trello: ${result.created} new, ${result.updated} updated, ${result.subtasks} checklist change${result.subtasks === 1 ? '' : 's'}`,
-      { project: project._id, status: 'success', auto, result });
+      { project: project._id, status: 'success', auto, result, startedAt, endedAt: new Date() });
     return result;
   } catch (e) {
     if (run.stopped) throw e; // timed out: pullBoardAs already recorded the error and released the lock
     await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncError': String(e.message).slice(0, 200) } });
     await audit(userId ? { _id: userId } : null, 'project.trello_sync', 'Project', project,
-      `Trello sync failed: ${e.message}`, { project: project._id, status: 'error', auto });
+      `Trello sync failed: ${e.message}`, { project: project._id, status: 'error', auto, startedAt, endedAt: new Date() });
     e.syncLogged = true; // already in Sync history: pullBoard must not add it again
     throw e;
   } finally {
