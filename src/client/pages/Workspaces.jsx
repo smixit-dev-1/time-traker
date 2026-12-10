@@ -6,7 +6,7 @@ import { useAuth, useTimer } from '../context';
 import { Empty, ErrorState, Modal, Select, Skeleton, useFetch } from '../ui';
 import { PROJECT_STATUS, ago } from '../format';
 import { ProjectFormModal, rememberProject } from './Projects';
-import { TrelloAccountsCard, TrelloImportModal } from '../trello';
+import { InfoTip, TRELLO_ACCOUNTS_INFO, TrelloAccountsCard, TrelloImportModal } from '../trello';
 
 const FILTERS = { all: 'All', trello: 'Trello', internal: 'Internal only' };
 
@@ -84,12 +84,11 @@ export default function Workspaces() {
         </table></div></div>
       )}
 
-      {editing && <ProjectFormModal project={editing} title="Edit workspace" onClose={() => setEditing(null)} onSaved={() => reload()} />}
+      {editing && <ProjectFormModal project={editing} title="Edit workspace" hideDates onClose={() => setEditing(null)} onSaved={() => reload()} />}
       {modal === 'new' && <ProjectFormModal simple title="New internal workspace" submitLabel="Create workspace" onClose={() => setModal(null)} onSaved={(r) => { reload(); if (r?.id) openWorkspace(r.id); }} />}
       {modal === 'import' && <TrelloImportModal title="Add Trello workspace" onClose={() => setModal(null)} onImported={(id) => { reload(); accounts.reload(); openWorkspace(id); }} />}
       {modal === 'accounts' && (
-        <Modal wide title="Trello accounts" onClose={() => setModal(null)}>
-          <p className="small muted" style={{ marginBottom: 10 }}>Connect more than one Trello account. When you add a Trello workspace you choose which account it comes from, and from then on that board syncs with its own account.</p>
+        <Modal wide title="Trello accounts" titleExtra={<InfoTip text={TRELLO_ACCOUNTS_INFO} />} onClose={() => setModal(null)}>
           <TrelloAccountsCard bare onChanged={() => { accounts.reload(); reload(); }} />
         </Modal>
       )}

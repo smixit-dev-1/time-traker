@@ -77,7 +77,7 @@ function SyncHistoryModal({ projectId, onClose }) {
 
 export const PALETTE = ['#5468ff', '#8f7bff', '#d874c6', '#e5484d', '#e08a2b', '#3fb950', '#1e9b7a', '#0a84ff'];
 
-export function ProjectFormModal({ project, onClose, onSaved, title, submitLabel, simple }) {
+export function ProjectFormModal({ project, onClose, onSaved, title, submitLabel, simple, hideDates }) {
   // simple = the short "new internal workspace" form: no status, manager or dates (it starts Active, run by whoever creates it)
   const { can, user: me } = useAuth();
   const toast = useToast();
@@ -95,7 +95,8 @@ export function ProjectFormModal({ project, onClose, onSaved, title, submitLabel
   const save = async () => {
     setBusy(true);
     try {
-      const body = { name: f.name, description: f.description, status: f.status, startDate: f.startDate || null, targetDate: f.targetDate || null, color: f.color };
+      const body = { name: f.name, description: f.description, status: f.status, color: f.color };
+      if (!hideDates) { body.startDate = f.startDate || null; body.targetDate = f.targetDate || null; } // hidden = left out, so dates already saved stay as they are
       if (can.owner && f.manager) body.manager = f.manager;
       let r;
       if (project) r = await api.patch(`/projects/${project.id}`, body);
@@ -116,8 +117,8 @@ export function ProjectFormModal({ project, onClose, onSaved, title, submitLabel
         {!simple && (can.owner ? (
           <Field label="Project manager"><Select value={f.manager} onChange={set('manager')}><option value="">Me</option>{managers.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</Select></Field>
         ) : <Field label="Project manager"><div className="input" style={{ opacity: 0.8 }}>{project?.manager?.name || 'You'}</div></Field>)}
-        {!simple && <Field label="Start date"><input type="date" className="input" value={f.startDate} onChange={set('startDate')} /></Field>}
-        {!simple && <Field label="Target completion"><input type="date" className="input" value={f.targetDate} onChange={set('targetDate')} /></Field>}
+        {!simple && !hideDates && <Field label="Start date"><input type="date" className="input" value={f.startDate} onChange={set('startDate')} /></Field>}
+        {!simple && !hideDates && <Field label="Target completion"><input type="date" className="input" value={f.targetDate} onChange={set('targetDate')} /></Field>}
         <Field label="Colour" full>
           <div className="row">{PALETTE.map((c) => <button key={c} type="button" aria-label={c} onClick={() => setF({ ...f, color: c })} style={{ width: 30, height: 30, borderRadius: 10, background: c, outline: f.color === c ? '3px solid var(--text)' : 'none', outlineOffset: 2 }} />)}</div>
         </Field>
@@ -211,6 +212,13 @@ export default function Projects() {
   // sync that died mid-run (e.g. killed by a serverless time limit) without clearing it never shows as stuck forever.
   const serverSyncing = !!cur?.trello?.syncing && Date.now() - new Date(cur.trello.syncing).getTime() < 120000;
   const busy = syncing || serverSyncing;
+  // The project list is loaded once, so a sync started elsewhere (auto refresh, another tab) never reached the button while the
+  // history window, which asks the server itself, already said "Running". Re-read the project every 10 s while this tab is visible.
+  useEffect(() => {
+    if (!cur?.trello || !canSync) return undefined;
+    const t = setInterval(() => { if (!document.hidden) reload(); }, 10000);
+    return () => clearInterval(t);
+  }, [cur?.trello, canSync, reload]);
   const syncNow = async () => {
     setSyncing(true);
     try {

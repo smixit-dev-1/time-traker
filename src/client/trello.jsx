@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Check, ChevronDown, Download, ExternalLink, KeyRound, Link2, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, Download, ExternalLink, Info, KeyRound, Link2, Plus, Trash2 } from 'lucide-react';
 import { api, qs } from './api';
 import { useAuth, useConfirm, useTimer, useToast } from './context';
-import { Field, Modal, Select, Skeleton, useFetch } from './ui';
+import { Empty, Field, Modal, Select, Skeleton, useFetch } from './ui';
 
 // Trello label colours (the "_dark" / "_light" variants share the base colour)
 const COLORS = { green: '#61bd4f', yellow: '#f2d600', orange: '#ff9f1a', red: '#eb5a46', purple: '#c377e0', blue: '#0079bf', sky: '#00c2e0', lime: '#51e898', pink: '#ff78cb', black: '#344563' };
@@ -294,6 +294,21 @@ export function TrelloAccountModal({ account, onClose, onSaved }) {
 }
 
 /** Settings card (owner): the connected Trello accounts. */
+export const TRELLO_ACCOUNTS_INFO = 'Each board syncs with the Trello account you pick when adding it.';
+
+/** A small (i) button: hover shows the text, click opens it in a little bubble (closes when you click elsewhere). */
+export function InfoTip({ text }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+      <button type="button" className="btn ghost icon sm" onClick={() => setOpen((v) => !v)} onBlur={() => setOpen(false)} title={text} aria-label="More info" aria-expanded={open}><Info size={16} /></button>
+      {open && (
+        <span role="tooltip" className="small" style={{ position: 'absolute', top: 'calc(100% + 6px)', left: 0, zIndex: 30, width: 240, padding: '8px 10px', borderRadius: 8, background: 'var(--surface)', border: '1px solid var(--border)', boxShadow: 'var(--shadow)', color: 'var(--text-2)', fontWeight: 400, whiteSpace: 'normal' }}>{text}</span>
+      )}
+    </span>
+  );
+}
+
 export function TrelloAccountsCard({ bare, onChanged }) {
   // bare = no card frame / title of its own (it sits inside a popup that already has a title)
   const toast = useToast();
@@ -311,10 +326,9 @@ export function TrelloAccountsCard({ bare, onChanged }) {
     <div className={bare ? '' : 'card'}>
       {bare
         ? <div className="row" style={{ justifyContent: 'flex-end', marginBottom: 10 }}><button className="btn sm" onClick={() => setModal('add')}><Plus size={14} /> Add account</button></div>
-        : <div className="card-title"><h3><KeyRound size={16} style={{ verticalAlign: -3 }} /> Trello accounts</h3><button className="btn sm" onClick={() => setModal('add')}><Plus size={14} /> Add account</button></div>}
-      <p className="small muted" style={{ marginBottom: 10 }}>Connect more than one Trello account. When you import a board you choose which account it comes from, and from then on that board syncs with its own account.</p>
+        : <div className="card-title"><h3><KeyRound size={16} style={{ verticalAlign: -3 }} /> Trello accounts <InfoTip text={TRELLO_ACCOUNTS_INFO} /></h3><button className="btn sm" onClick={() => setModal('add')}><Plus size={14} /> Add account</button></div>}
       {error && !data ? <div className="small" style={{ color: 'var(--danger)' }}>{error.message || String(error)}</div> : !data ? <Skeleton h={60} /> : data.length === 0 ? (
-        <div className="faint small">No Trello account connected yet.</div>
+        <Empty icon={KeyRound} title="No Trello account yet">Add one to import boards.</Empty>
       ) : (
         <div className="table-wrap"><table className="table">
           <thead><tr><th>Account</th><th>Trello user</th><th>Projects</th><th>Status</th><th /></tr></thead>
