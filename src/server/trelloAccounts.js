@@ -35,12 +35,20 @@ export async function credsOfAccount(accountId) {
   if (hit && Date.now() - hit.at < TTL) return hit.creds;
   const a = await TrelloAccount.findById(id).select('+key +token active');
   let creds = null;
-  if (a && a.active) {
-    try { creds = { key: unseal(a.key), token: unseal(a.token) }; } catch { creds = null; }
+  let reason = null;
+  if (!a) reason = 'not-found';
+  else if (!a.active) reason = 'inactive';
+  else if (!a.key || !a.token) reason = 'empty-credentials';
+  else {
+    try { creds = { key: unseal(a.key), token: unseal(a.token) }; } catch { reason = 'decrypt-failed'; }
   }
-  cache.set(id, { creds, at: Date.now() });
+  if (reason) console.error(`[trello] account ${id} unusable: ${reason}`);
+  cache.set(id, { creds, reason, at: Date.now() });
   return creds;
 }
+
+/** Why credsOfAccount returned null for this account (from the cache it just filled), or null. */
+export const credsFailureReason = (accountId) => cache.get(String(accountId))?.reason || null;
 
 /** Every credential set the server can use (the .env one first), for things that are not tied to one project. */
 export async function allCreds() {

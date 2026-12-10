@@ -2,7 +2,7 @@
 // Credentials come from the server environment only and are sent in a header, never in URLs or logs.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { HttpError, bad } from './util.js';
-import { envCreds, credsOfAccount } from './trelloAccounts.js';
+import { envCreds, credsOfAccount, credsFailureReason } from './trelloAccounts.js';
 
 const BASE = 'https://api.trello.com/1';
 
@@ -18,7 +18,10 @@ export const trelloConfigured = () => !!activeCreds();
 export async function withTrelloAccount(accountId, fn) {
   if (!accountId) return scope.run(null, fn);
   const creds = await credsOfAccount(accountId);
-  if (!creds) throw new HttpError(400, 'The Trello account of this project was removed or switched off. Ask the admin to reconnect it.', 'TRELLO_ACCOUNT_MISSING');
+  if (!creds) {
+    const why = credsFailureReason(accountId);
+    throw new HttpError(400, `The Trello account of this project was removed or switched off. Ask the admin to reconnect it.${why ? ` (reason: ${why})` : ''}`, 'TRELLO_ACCOUNT_MISSING');
+  }
   return scope.run(creds, fn);
 }
 /** Runs fn as the Trello account the project's board belongs to. */
