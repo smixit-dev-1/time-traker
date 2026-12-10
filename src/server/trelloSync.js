@@ -7,7 +7,7 @@
 // Loop protection: after every push we store the card's new dateLastActivity, so the next pull does not treat our own change as a Trello edit.
 import { Project, Task, User, Comment, TrelloActivity } from './models/index.js';
 import { tGet, tPut, tPost, parseBoardRef, fetchAllCards, trelloConfigured, BOARD_PARAMS, withProjectTrello, withTrelloAccount } from './trello.js';
-import { audit, bad, notify } from './util.js';
+import { audit, bad, notify, HttpError } from './util.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 
@@ -259,7 +259,30 @@ async function pullComments(task, card, ctx) {
  * `auto` calls (background refresh) are skipped when a sync ran in the last 30 s.
  */
 export const pullBoard = (project, opts = {}) => withProjectTrello(project, () => pullBoardAs(project, opts)); // as the board's own Trello account
-async function pullBoardAs(project, { userId, auto = false } = {}) {
+
+// A pull that is stuck (a stalled database or network call) used to keep its lock fresh forever, so the button said
+// "Syncing…" for hours and every automatic refresh was skipped as "busy". After this long the run is given up on:
+// the lock is released, the error is recorded, and the request ends. It only touches the lock/error fields of the project.
+const MAX_SYNC_MS = 10 * 60 * 1000;
+async function pullBoardAs(project, opts = {}) {
+  const run = { stopped: false, locked: false };
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => { run.stopped = true; reject(new HttpError(504, 'The Trello sync took too long and was stopped. Try Sync now again.', 'TRELLO_SYNC_TIMEOUT')); }, MAX_SYNC_MS);
+  });
+  try {
+    return await Promise.race([pullBoardCore(project, opts, run), deadline]);
+  } catch (e) {
+    if (run.stopped && run.locked) {
+      await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncing': null, 'trello.syncError': e.message } }).catch(() => {});
+      await audit(opts.userId ? { _id: opts.userId } : null, 'project.trello_sync', 'Project', project, `Trello sync failed: ${e.message}`, { project: project._id, status: 'error', auto: !!opts.auto }).catch(() => {});
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function pullBoardCore(project, { userId, auto = false } = {}, run) {
   const t = project.trello;
   if (!t?.boardId) throw bad('This project is not linked to a Trello board');
   if (auto && t.lastSyncAt && Date.now() - new Date(t.lastSyncAt).getTime() < 30000) return { skipped: 'recent' };
@@ -271,9 +294,11 @@ async function pullBoardAs(project, { userId, auto = false } = {}) {
     { returnDocument: 'after' },
   );
   if (!locked) return { skipped: 'busy' };
+  run.locked = true;
   // Keep the lock fresh while this sync runs: a first import of a big board can take minutes, and a lock older than
   // 2 minutes counts as crashed, which would let a second sync start alongside this one and create duplicate tickets.
   const heartbeat = setInterval(() => {
+    if (run.stopped) { clearInterval(heartbeat); return; } // gave up on this run: stop keeping its lock alive
     Project.updateOne({ _id: project._id, 'trello.syncing': { $ne: null } }, { $set: { 'trello.syncing': new Date() } }).catch(() => {});
   }, 30000);
 
@@ -300,6 +325,7 @@ async function pullBoardAs(project, { userId, auto = false } = {}) {
     const byCard = new Map(existing.filter((x) => x.trello.kind === 'card').map((x) => [x.trello.cardId, x]));
 
     for (const card of cards) {
+      if (run.stopped) throw new Error('Sync stopped');
       let task = byCard.get(card.id);
       let cardChanged = false; // new, or edited in Trello since the last sync
       const wasRestricted = !!task?.restricted;
@@ -369,7 +395,7 @@ async function pullBoardAs(project, { userId, auto = false } = {}) {
       let next = 0;
       let comments = 0;
       const worker = async () => {
-        while (next < needComments.length) {
+        while (next < needComments.length && !run.stopped) {
           const [task, card] = needComments[next++];
           comments += await pullComments(task, card, ctx);
         }
@@ -395,13 +421,15 @@ async function pullBoardAs(project, { userId, auto = false } = {}) {
       { project: project._id, status: 'success', auto, result });
     return result;
   } catch (e) {
+    if (run.stopped) throw e; // timed out: pullBoardAs already recorded the error and released the lock
     await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncError': String(e.message).slice(0, 200) } });
     await audit(userId ? { _id: userId } : null, 'project.trello_sync', 'Project', project,
       `Trello sync failed: ${e.message}`, { project: project._id, status: 'error', auto });
     throw e;
   } finally {
     clearInterval(heartbeat);
-    await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncing': null } });
+    // a run that was given up on must not clear the lock of a newer sync that may have started since
+    if (!run.stopped) await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncing': null } });
   }
 }
 
