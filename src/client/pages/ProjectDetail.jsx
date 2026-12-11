@@ -293,7 +293,17 @@ export default function ProjectDetail({ id: idProp, embedded = false, syncTick =
   const open = useOpenTask();
   const { version } = useTimer();
   const proj = useFetch(() => api.get(`/projects/${id}`), [id, version]);
-  const tasksQ = useFetch(() => api.get(`/tasks?project=${id}`), [id, version]);
+  // All the cards of the board, read in pages of 800 (a big board has thousands; one reply is limited in size), until a short page says it is the last.
+  const tasksQ = useFetch(async () => {
+    const PAGE = 800;
+    const out = [];
+    for (let skip = 0; skip < 50000; skip += PAGE) {
+      const rows = await api.get(`/tasks?project=${id}&limit=${PAGE}&skip=${skip}`);
+      out.push(...rows);
+      if (rows.length < PAGE) break;
+    }
+    return out;
+  }, [id, version]);
   const [tab, setTab] = useStickyState(`project.${id}.tab`, 'board');
   const [edit, setEdit] = useState(false);
   const [teamOpen, setTeamOpen] = useState(false);

@@ -23,7 +23,16 @@ export default function AddTimeModal({ projects, onClose, onSaved }) {
   const wsList = useMemo(() => (!can.owner || who === user.id ? projects : projects.filter((p) => p.manager?.id === who || p.lead?.id === who || (p.members || []).some((m) => m.id === who))), [projects, can.owner, who, user.id]);
   const [f, setF] = useState({ mainId: '', taskId: '', workDate: dateStr(), h: 1, m: 0, description: '' });
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
-  const tasksQ = useFetch(() => (projectId ? api.get(`/tasks?project=${projectId}`) : Promise.resolve([])), [projectId]);
+  const tasksQ = useFetch(async () => { // every card of the project, in pages (a big board has more than one reply can hold)
+    if (!projectId) return [];
+    const out = [];
+    for (let skip = 0; skip < 50000; skip += 800) {
+      const rows = await api.get(`/tasks?project=${projectId}&limit=800&skip=${skip}`);
+      out.push(...rows);
+      if (rows.length < 800) break;
+    }
+    return out;
+  }, [projectId]);
   const allSubs = useMemo(() => {
     const all = Array.isArray(tasksQ.data) ? tasksQ.data : [];
     const byId = new Map(all.map((t) => [t.id, t]));

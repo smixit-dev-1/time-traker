@@ -222,6 +222,9 @@ async function assertAssignable(project, userId) {
 
 tasks.get('/', async (req, res) => {
   const { project, assignee, status, priority, q, parent, overdue, mine } = req.query;
+  // A big board (thousands of cards) is read in pages, so no reply is too large and no card is silently left out. Without "limit" the old cap of 1000 applies.
+  const pageSize = Math.min(Math.max(parseInt(req.query.limit, 10) || 1000, 1), 1000);
+  const pageSkip = Math.max(parseInt(req.query.skip, 10) || 0, 0);
   const visible = await Project.find(visibleProjectFilter(req.user)).select('_id manager lead members');
   const filter = { project: { $in: visible.map((p) => p._id) } };
   if (req.user.role !== 'owner') filter.restricted = { $ne: true }; // cards held for unapproved Trello members: admin only
@@ -255,7 +258,7 @@ tasks.get('/', async (req, res) => {
     scopes.push({ _id: { $in: [...seen] } });
   }
   const waitingQ = waitingQuery(req.user); // independent read: runs while the tasks and their totals load
-  const docs = await Task.find({ $and: [filter, { $or: scopes }] }).populate(POP).sort({ order: 1, createdAt: 1 }).limit(1000);
+  const docs = await Task.find({ $and: [filter, { $or: scopes }] }).populate(POP).sort({ order: 1, createdAt: 1, _id: 1 }).skip(pageSkip).limit(pageSize);
   res.json(await addWaiting(req.user, await attachTotals(docs), waitingQ));
 });
 
