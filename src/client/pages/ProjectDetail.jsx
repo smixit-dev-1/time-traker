@@ -314,7 +314,8 @@ export default function ProjectDetail({ id: idProp, embedded = false, syncTick =
 
   // A big board's first import keeps running on the server after the import dialog closed: while it does (it holds the sync lock,
   // refreshed every 30 s, and has not finished a sync yet), show it and reload every few seconds so its cards appear as they come in.
-  const importing = !!(proj.data?.trello?.syncing && !proj.data.trello.lastSyncAt && Date.now() - new Date(proj.data.trello.syncing).getTime() < 120000);
+  const tr = proj.data?.trello; // importing = the first sync is still going: its lock is fresh, or a big one is between two passes
+  const importing = !!(tr && !tr.lastSyncAt && ((tr.syncing && Date.now() - new Date(tr.syncing).getTime() < 75000) || (tr.syncJob?.at && Date.now() - new Date(tr.syncJob.at).getTime() < 90000)));
   useEffect(() => {
     if (!importing) return undefined;
     const t = setTimeout(() => { proj.reload(); tasksQ.reload(); }, 5000);
@@ -417,7 +418,7 @@ export default function ProjectDetail({ id: idProp, embedded = false, syncTick =
             {p.trello && (
               <div className="row wrap small" style={{ marginTop: 8, gap: 10 }}>
                 <a className="chip sync-chip" href={p.trello.url} target="_blank" rel="noreferrer" title="Open the Trello board" style={{ color: '#4c9aff' }}><ExternalLink size={11} /> Trello · {p.trello.name}</a>
-                <span className="faint xs">{importing ? 'Importing from Trello… cards appear as they come in' : p.trello.lastSyncAt ? `Synced ${ago(p.trello.lastSyncAt)}` : 'Not synced yet'} · refreshes every minute</span>
+                <span className="faint xs">{importing ? `Importing from Trello…${p.trello.syncJob?.total ? ` ${p.trello.syncJob.done} of ${p.trello.syncJob.total} cards` : ''}` : p.trello.lastSyncAt ? `Synced ${ago(p.trello.lastSyncAt)}` : 'Not synced yet'}</span>
                 {isMgr && <button className="btn sm" onClick={syncNow} disabled={syncing}><RefreshCw size={13} className={syncing ? 'spin' : ''} /> Sync now</button>}
                 {p.trello.syncError && <span className="chip warn" title={p.trello.syncError}><AlertTriangle size={11} /> {p.trello.syncError.slice(0, 70)}</span>}
               </div>

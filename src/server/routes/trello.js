@@ -3,7 +3,7 @@ import { Router } from '../router.js';
 import { Project, TrelloAccount, AuditEvent } from '../models/index.js';
 import { authenticate, requireRole, notFound, forbidden, bad, audit, canViewProject, isProjectManager } from '../util.js';
 import { tGet, trelloConfigured, tFetchFile, tCreateList, withProjectTrello, withTrelloAccount, withCreds } from '../trello.js';
-import { importBoard, pullBoard } from '../trelloSync.js';
+import { importBoard, pullBoard, LOCK_STALE_MS, jobRunning } from '../trelloSync.js';
 import { enableLive, disableLive, removeWebhookQuietly } from '../trelloLive.js';
 import { ENV_ACCOUNT, allCreds, envConfigured, forgetCreds, seal } from '../trelloAccounts.js';
 
@@ -183,7 +183,7 @@ trello.post('/import', requireRole('owner', 'manager'), async (req, res) => {
   if (!req.body?.board) throw bad('Choose a board or paste its link');
   const accountId = await accountOf(req.body?.account);
   let imported;
-  try { imported = await importBoard(req.user, req.body.board, accountId, { waitMs: IMPORT_WAIT_MS }); } catch (e) {
+  try { imported = await importBoard(req.user, req.body.board, accountId, { waitMs: IMPORT_WAIT_MS, base: publicBase(req) }); } catch (e) {
     if (e.code === 'TRELLO_FORBIDDEN' || e.code === 'TRELLO_NOT_FOUND') throw bad('This Trello account cannot see that board. Check the link, or pick the account that owns the board.');
     throw e;
   }
@@ -204,7 +204,7 @@ trello.post('/projects/:id/sync', async (req, res) => {
   if (!project.trello?.boardId) throw bad('This project is not linked to Trello');
   const auto = !!req.body?.auto;
   if (!auto && !isProjectManager(req.user, project)) throw forbidden('Only the project manager can sync manually');
-  const result = await pullBoard(project, { userId: req.user._id, auto, full: !auto && !!req.body?.full }); // full: true = compare every card (slow), only on request
+  const result = await pullBoard(project, { userId: req.user._id, auto, full: !auto && !!req.body?.full, base: publicBase(req) }); // full: true = compare every card (slow), only on request
   const fresh = await Project.findById(project._id).select('trello.lastSyncAt trello.syncError');
   res.json({ result, lastSyncAt: fresh.trello.lastSyncAt, syncError: fresh.trello.syncError || null });
 });
@@ -233,7 +233,7 @@ trello.post('/projects/:id/disconnect', async (req, res) => {
   if (!isProjectManager(req.user, project)) throw forbidden('Only the admin or this project’s manager can disconnect it from Trello');
   // take the sync lock first, so a sync cannot start (or be running) while the link is being removed
   const locked = await Project.findOneAndUpdate(
-    { _id: project._id, 'trello.boardId': { $ne: null }, $or: [{ 'trello.syncing': null }, { 'trello.syncing': { $lt: new Date(Date.now() - 120000) } }] },
+    { _id: project._id, 'trello.boardId': { $ne: null }, $or: [{ 'trello.syncing': null }, { 'trello.syncing': { $lt: new Date(Date.now() - LOCK_STALE_MS) } }] },
     { $set: { 'trello.syncing': new Date() } },
     { returnDocument: 'after' },
   );
@@ -265,8 +265,9 @@ trello.get('/projects/:id/sync-log', async (req, res) => {
   const events = await AuditEvent.find({ project: project._id, action: 'project.trello_sync' })
     .populate('actor', 'name color').sort({ createdAt: -1 }).limit(50);
   const syncing = project.trello?.syncing;
-  const running = syncing && Date.now() - new Date(syncing).getTime() < 120000 ? syncing : null;
-  res.json({ running, events });
+  const job = jobRunning(project.trello?.syncJob) ? project.trello.syncJob : null; // a big sync between two passes still counts as running
+  const running = syncing && Date.now() - new Date(syncing).getTime() < LOCK_STALE_MS ? syncing : job ? job.at : null;
+  res.json({ running, progress: running && job ? { done: job.done, total: job.total } : null, events });
 });
 
 // Create a new list on the linked Trello board (push direction). Managers/owners only.

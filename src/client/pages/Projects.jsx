@@ -38,7 +38,7 @@ function SyncHistoryModal({ projectId, onClose }) {
                   <td className="small">—</td>
                   <td className="small">—</td>
                   <td className="small">—</td>
-                  <td className="small">Pulling changes from Trello…</td>
+                  <td className="small">Pulling changes from Trello…{data.progress?.total ? ` ${Math.min(data.progress.done, data.progress.total)} of ${data.progress.total} cards` : ''}</td>
                   <td>
                     <span className="chip" style={{ color: 'var(--primary)', borderColor: 'rgba(124,124,255,.4)', background: 'rgba(124,124,255,.1)' }}>
                       <RefreshCw size={11} className="spin" style={{ marginRight: 4 }} /> Running
@@ -210,24 +210,47 @@ export default function Projects() {
   // A sync running elsewhere (auto-refresh, another tab/device) — not just this click. Matches the server's own
   // staleness rule (trelloSync.js): a lock older than 2 minutes is treated as crashed, not actually running, so a
   // sync that died mid-run (e.g. killed by a serverless time limit) without clearing it never shows as stuck forever.
-  const serverSyncing = !!cur?.trello?.syncing && Date.now() - new Date(cur.trello.syncing).getTime() < 120000;
+  // (75 s lock rule, and a big sync between two passes: its last pass ended less than 90 s ago. Same rules as trelloSync.js.)
+  const serverSyncing = (!!cur?.trello?.syncing && Date.now() - new Date(cur.trello.syncing).getTime() < 75000)
+    || (!!cur?.trello?.syncJob?.at && Date.now() - new Date(cur.trello.syncJob.at).getTime() < 90000);
   const busy = syncing || serverSyncing;
   // The project list is loaded once, so a sync started elsewhere (auto refresh, another tab) never reached the button while the
   // history window, which asks the server itself, already said "Running". Re-read the project every 10 s while this tab is visible.
+  // Only while a sync is actually running (so the button flips back to "Sync now" when it ends); when nothing is running there are no repeated calls.
   useEffect(() => {
-    if (!cur?.trello || !canSync) return undefined;
-    const t = setInterval(() => { if (!document.hidden) reload(); }, 10000);
+    if (!serverSyncing) return undefined;
+    const t = setInterval(() => { if (!document.hidden) reload(); }, 5000);
     return () => clearInterval(t);
-  }, [cur?.trello, canSync, reload]);
+  }, [serverSyncing, reload]);
+  // A big board cannot be read inside one request (the host stops a request after about a minute), so the server reads it in passes and
+  // says "partial" until it is done. This keeps asking for the next pass (the board fills up as it goes) until the sync is complete.
+  const [progress, setProgress] = useState(null); // { done, total } cards of the current sync
   const syncNow = async () => {
-    setSyncing(true);
+    setSyncing(true); setProgress(null);
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    let cutOff = 0; let waited = 0;
     try {
-      const r = await api.post(`/trello/projects/${sel}/sync`, {});
-      const x = r.result || {};
-      toast.success('Synced with Trello', x.skipped ? 'Another sync is already running.' : `${x.created || 0} new, ${x.updated || 0} updated, ${x.subtasks || 0} checklist changes.`);
-      setSyncTick((n) => n + 1); reload();
-    } catch (e) { toast.error('Sync failed', e.message); } finally { setSyncing(false); }
+      for (let pass = 0; pass < 60; pass += 1) {
+        let r;
+        try { r = await api.post(`/trello/projects/${sel}/sync`, { quiet: true }); } catch (e) {
+          // the host can cut a pass off (502/503/504, or the connection drops): what it saved is kept, so just ask again
+          if ([0, 502, 503, 504].includes(e.status) && ++cutOff <= 4) { await pause(5000); continue; }
+          throw e;
+        }
+        const x = r.result || {};
+        if (x.skipped === 'busy') { // another pass is still running (or a cut-off one is waiting for its lock to expire)
+          if (++waited > 30) { toast.error('Sync is still running', 'Open Sync history to follow it, or try again in a minute.'); return; }
+          await pause(4000); continue;
+        }
+        if (x.partial) { setProgress(x.progress); setSyncTick((n) => n + 1); reload(); continue; }
+        toast.success('Synced with Trello', `${x.created || 0} new, ${x.updated || 0} updated, ${x.subtasks || 0} checklist changes.`);
+        setSyncTick((n) => n + 1); reload();
+        return;
+      }
+      toast.error('Sync did not finish', 'Press Sync now again to continue.');
+    } catch (e) { toast.error('Sync failed', e.message); reload(); } finally { setSyncing(false); setProgress(null); }
   };
+  const prog = progress || (cur?.trello?.syncJob ? { done: cur.trello.syncJob.done, total: cur.trello.syncJob.total } : null);
   const [liveBusy, setLiveBusy] = useState(false);
   const live = !!cur?.trello?.webhookId; // Trello tells us about changes right away
   const toggleLive = async () => {
@@ -251,7 +274,7 @@ export default function Projects() {
             {cur?.trello && canSync && <button className="btn ghost" onClick={toggleLive} disabled={liveBusy} title={live ? 'Trello changes appear here within seconds. Click to turn off.' : 'Turn on to get Trello changes within seconds, without syncing.'}><Zap size={16} /> Live: {live ? 'On' : 'Off'}</button>}
             {cur?.trello && canSync && <button className="btn ghost" onClick={() => setHistoryOpen(true)}><History size={16} /> Sync history</button>}
             <button className="btn" onClick={syncNow} disabled={busy || !canSync} title={!cur?.trello ? 'This project is not linked to a Trello board' : !canSync ? 'Only the admin or this project’s manager can sync' : busy ? 'Sync in progress…' : cur.trello.syncError || 'Pulls the latest changes from Trello now.'}>
-              <RefreshCw size={16} className={busy ? 'spin' : ''} /> {busy ? 'Syncing…' : 'Sync now'}
+              <RefreshCw size={16} className={busy ? 'spin' : ''} /> {busy ? `Syncing…${prog?.total ? ` ${Math.min(prog.done, prog.total)}/${prog.total}` : ''}` : 'Sync now'}
             </button>
           </div>
         )}

@@ -8,6 +8,8 @@
 import { Project, Task, User, Comment, TrelloActivity } from './models/index.js';
 import { tGet, tPut, tPost, parseBoardRef, fetchAllCards, fetchChangedCards, trelloConfigured, BOARD_PARAMS, withProjectTrello, withTrelloAccount } from './trello.js';
 import { audit, bad, notify, HttpError } from './util.js';
+import { webhookToken } from './trelloLive.js';
+import { after } from 'next/server.js'; // with .js: also loads outside the Next.js bundler (plain Node scripts / tests)
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 
@@ -261,7 +263,9 @@ async function pullComments(task, card, ctx) {
 export async function pullBoard(project, opts = {}) {
   opts = { ...opts, startedAt: new Date() }; // kept in every Sync history record (with the end time) so a run's length is visible
   try {
-    return await withProjectTrello(project, () => pullBoardAs(project, opts)); // as the board's own Trello account
+    const out = await withProjectTrello(project, () => pullBoardAs(project, opts)); // as the board's own Trello account
+    if (out?.partial) continueInBackground(project._id, opts.base); // a big board: the rest is read by another request, so the sync finishes even if this tab is closed
+    return out;
   } catch (e) {
     // Failures that happen before the pull starts (e.g. the project's Trello account cannot be used) were never recorded,
     // so Sync history stayed empty. Record them here. A failure already recorded inside the pull is marked and skipped.
@@ -280,7 +284,30 @@ export async function pullBoard(project, opts = {}) {
 // A pull that is stuck (a stalled database or network call) used to keep its lock fresh forever, so the button said
 // "Syncing…" for hours and every automatic refresh was skipped as "busy". After this long the run is given up on:
 // the lock is released, the error is recorded, and the request ends. It only touches the lock/error fields of the project.
-const MAX_SYNC_MS = 10 * 60 * 1000;
+// One request may only run ~60 s on Vercel, so a pull works in PASSES: each runs for about PASS_MS, saves its progress and stops cleanly; the next one
+// continues where it stopped (see pullBoardCore). MAX_SYNC_MS is the hard stop if something hangs, still inside the host's limit.
+const PASS_MS = Number(process.env.SYNC_PASS_MS) || 40 * 1000;
+const MAX_SYNC_MS = PASS_MS + 15 * 1000;
+const MAX_PASSES = 40; // a sync that needs more passes than this is stuck: fail clearly instead of looping
+const BATCH = 24; // cards saved, then their comments read, before the clock is checked again
+const CARD_CONCURRENCY = 6;
+const JOB_FRESH_MS = 15 * 60 * 1000; // a half-done sync older than this is forgotten and starts over
+/** A lock older than this is treated as a crashed run (a healthy one refreshes it every 30 s; the host kills a request after ~60 s). */
+export const LOCK_STALE_MS = 75 * 1000;
+/** Is a half-done sync actually being worked on right now (its last pass ended moments ago)? What the screens call "running". */
+export const jobRunning = (job) => !!job?.at && Date.now() - new Date(job.at).getTime() < 90 * 1000;
+/** Is this `trello.syncJob` a sync that can still be continued (between passes)? */
+export const jobIsLive = (job) => !!job?.at && Date.now() - new Date(job.at).getTime() < JOB_FRESH_MS;
+
+/** Starts the next pass in a NEW request, so it gets its own time limit. Needs this app's public address (PUBLIC_URL, or the one of the request). */
+function continueInBackground(projectId, base) {
+  let origin;
+  try { origin = new URL(process.env.PUBLIC_URL || base || '').origin; } catch { return; }
+  const go = () => fetch(`${origin}/api/trello-webhook/${projectId}/${webhookToken(String(projectId))}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(15000),
+  }).catch(() => {});
+  try { after(go); } catch { go(); }
+}
 // A normal pull only looks at the cards Trello says changed since the last pull started ("changes only": seconds, not minutes, on a big board).
 // Every FULL_EVERY_MS (or when asked with { full: true }, or when there is no earlier pull to continue from) every card is compared, as before.
 const FULL_EVERY_MS = 12 * 60 * 60 * 1000;
@@ -289,7 +316,7 @@ async function pullBoardAs(project, opts = {}) {
   const run = { stopped: false, locked: false };
   let timer;
   const deadline = new Promise((_, reject) => {
-    timer = setTimeout(() => { run.stopped = true; reject(new HttpError(504, 'The Trello sync took too long and was stopped. Try Sync now again.', 'TRELLO_SYNC_TIMEOUT')); }, MAX_SYNC_MS);
+    timer = setTimeout(() => { run.stopped = true; reject(new HttpError(504, 'The Trello sync took too long and was stopped. Press Sync now: it continues where it stopped.', 'TRELLO_SYNC_TIMEOUT')); }, MAX_SYNC_MS);
   });
   try {
     return await Promise.race([pullBoardCore(project, opts, run), deadline]);
@@ -304,34 +331,50 @@ async function pullBoardAs(project, opts = {}) {
     clearTimeout(timer);
   }
 }
+/** Runs `fn` over `items`, `size` at a time. */
+async function pool(items, size, fn) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => {
+    while (i < items.length) { const item = items[i++]; await fn(item); }
+  }));
+}
+
+/**
+ * One RESUMABLE pass of the pull. Hosts like Vercel kill a request after ~60 s, and a big board (hundreds of cards, one Trello request per
+ * card for its comments) cannot be read in that time. So a pass works for about PASS_MS, saves what it did, and stops cleanly with
+ * `partial: true`; the next pass continues from there (cards already up to date are skipped, so it is quick to get back to where the last one
+ * ended). The totals so far live in `trello.syncJob` until the last pass writes the real result into Sync history.
+ */
 async function pullBoardCore(project, { userId, auto = false, startedAt, force = false, full = false } = {}, run) {
   const t = project.trello;
   if (!t?.boardId) throw bad('This project is not linked to a Trello board');
-  if (auto && !force && t.lastSyncAt && Date.now() - new Date(t.lastSyncAt).getTime() < 30000) return { skipped: 'recent' };
+  if (auto && !force && !jobIsLive(t.syncJob) && t.lastSyncAt && Date.now() - new Date(t.lastSyncAt).getTime() < 30000) return { skipped: 'recent' };
+  const passEnds = Date.now() + PASS_MS;
 
-  // atomic lock: never run two syncs of the same project at once (a crashed run expires after 2 minutes)
+  // atomic lock: never run two syncs of the same project at once (a crashed run expires after LOCK_STALE_MS)
   const locked = await Project.findOneAndUpdate(
-    { _id: project._id, $or: [{ 'trello.syncing': null }, { 'trello.syncing': { $lt: new Date(Date.now() - 120000) } }] },
+    { _id: project._id, 'trello.boardId': { $ne: null }, $or: [{ 'trello.syncing': null }, { 'trello.syncing': { $lt: new Date(Date.now() - LOCK_STALE_MS) } }] },
     { $set: { 'trello.syncing': new Date() } },
     { returnDocument: 'after' },
   );
   if (!locked) return { skipped: 'busy' };
   run.locked = true;
-  // Keep the lock fresh while this sync runs: a first import of a big board can take minutes, and a lock older than
-  // 2 minutes counts as crashed, which would let a second sync start alongside this one and create duplicate tickets.
+  // Keep the lock fresh while this pass runs, so a second sync never starts alongside it and creates duplicate tickets.
   const heartbeat = setInterval(() => {
     if (run.stopped) { clearInterval(heartbeat); return; } // gave up on this run: stop keeping its lock alive
     Project.updateOne({ _id: project._id, 'trello.syncing': { $ne: null } }, { $set: { 'trello.syncing': new Date() } }).catch(() => {});
   }, 30000);
 
-  const result = { created: 0, updated: 0, unchanged: 0, subtasks: 0, removed: 0 };
-  const needComments = []; // [task, card] pairs whose Trello comments/history are read after the cards loop, a few at a time
+  const job = jobIsLive(locked.trello?.syncJob) ? locked.trello.syncJob : null; // an earlier pass of this same sync
+  const jobStart = job ? new Date(job.startedAt) : (startedAt || new Date());
+  const result = { created: 0, updated: 0, unchanged: 0, subtasks: 0, removed: 0, comments: 0 };
   try {
+    if (job && (job.passes || 0) >= MAX_PASSES) throw new HttpError(500, 'The sync could not finish after many attempts. Press Sync now to start it again.', 'TRELLO_SYNC_STUCK');
     const pullStartedAt = new Date(); // taken BEFORE reading Trello: a change made while this pull runs is then picked up by the next one
     const board = await tGet(`/boards/${t.boardId}`, BOARD_PARAMS);
     let mode = 'full';
     let cards;
-    const wantFull = full || !t.syncedUntil || !t.lastFullSyncAt || Date.now() - new Date(t.lastFullSyncAt).getTime() > FULL_EVERY_MS;
+    const wantFull = job ? job.mode === 'full' : (full || !t.syncedUntil || !t.lastFullSyncAt || Date.now() - new Date(t.lastFullSyncAt).getTime() > FULL_EVERY_MS);
     if (!wantFull) {
       const changed = await fetchChangedCards(t.boardId, new Date(new Date(t.syncedUntil).getTime() - OVERLAP_MS));
       if (changed.complete) { cards = changed.cards; mode = 'changes'; } // otherwise too many changes to be sure: fall through to a full pull
@@ -355,14 +398,15 @@ async function pullBoardCore(project, { userId, auto = false, startedAt, force =
     const existing = await Task.find({ project: project._id, 'trello.kind': 'card', ...(mode === 'changes' ? { 'trello.cardId': { $in: cards.map((c) => c.id) } } : {}) });
     const byCard = new Map(existing.filter((x) => x.trello.kind === 'card').map((x) => [x.trello.cardId, x]));
 
-    for (const card of cards) {
+    // One card: create / update its task, and note whether its comments must be read.
+    const processCard = async (card, needComments) => {
       if (run.stopped) throw new Error('Sync stopped');
       let task = byCard.get(card.id);
       let cardChanged = false; // new, or edited in Trello since the last sync
       const wasRestricted = !!task?.restricted;
       const activity = new Date(card.dateLastActivity).getTime();
       if (!task) {
-        if (card.closed) continue; // do not resurrect archived cards (e.g. ones deleted in Chronos)
+        if (card.closed) return; // do not resurrect archived cards (e.g. ones deleted in Chronos)
         task = new Task({ project: project._id, createdBy: project.manager, priority: 'medium', status: 'todo' }); // a card pulled in from Trello belongs to the project manager, not to whoever happened to trigger the sync
         applyCard(task, card, ctx, true);
         task.estimateSeconds = null;
@@ -399,8 +443,8 @@ async function pullBoardCore(project, { userId, auto = false, startedAt, force =
         await Task.updateMany({ parent: task._id }, { $set: { restricted: !!task.restricted } }); // checklist subtasks follow their card
       }
       // comments -> Comments tab. Adding a comment in Trello bumps the card's dateLastActivity, so only cards that changed need
-      // their comments re-read. (Doing it for EVERY card on EVERY sync cost one Trello request per card: ~15 s for 36 cards.)
-      if (cardChanged || !task.trello?.activitySynced) needComments.push([task, card]); // also reads the history once for cards synced before it was kept
+      // their comments re-read (also once for cards whose history was never read, e.g. a pass that stopped before reaching them).
+      if (cardChanged || !task.trello?.activitySynced) needComments.push([task, card]);
 
       // Work Scope list in the description -> subtasks and their points (cards that changed, and once for cards synced before this existed)
       if (cardChanged || !task.trello?.workScopeSynced) {
@@ -418,45 +462,56 @@ async function pullBoardCore(project, { userId, auto = false, startedAt, force =
         await task.save();
       }
       // Subtasks are internal to Chronos: Trello checklists are not imported, and Chronos subtasks are never sent to Trello.
+    };
+
+    // Cards in small batches: the cards of a batch are saved a few at a time, then their comments / history are read (one Trello request
+    // per card, a few at once to stay under Trello's ~100 requests / 10 s limit). The clock is checked between batches.
+    let done = 0;
+    let partial = false;
+    while (done < cards.length) {
+      if (run.stopped) throw new Error('Sync stopped');
+      if (Date.now() > passEnds) { partial = true; break; }
+      const batch = cards.slice(done, done + BATCH);
+      done += batch.length;
+      const needComments = [];
+      await pool(batch, CARD_CONCURRENCY, (card) => processCard(card, needComments));
+      await pool(needComments, COMMENT_CONCURRENCY, async ([task, card]) => { if (!run.stopped) result.comments += await pullComments(task, card, ctx); });
     }
 
-    // Comments and history: one Trello request per card, so on a first import of a big board this is most of the time.
-    // A few run at once (each card only touches its own comments), staying under Trello's ~100 requests / 10 s limit.
-    if (needComments.length) {
-      let next = 0;
-      let comments = 0;
-      const worker = async () => {
-        while (next < needComments.length && !run.stopped) {
-          const [task, card] = needComments[next++];
-          comments += await pullComments(task, card, ctx);
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(COMMENT_CONCURRENCY, needComments.length) }, worker));
-      result.comments = comments;
-    }
+    const sum = (k) => (job?.[k] || 0) + (result[k] || 0);
+    const totals = { created: sum('created'), updated: sum('updated'), unchanged: result.unchanged, subtasks: sum('subtasks'), removed: sum('removed'), comments: sum('comments'), mode, pendingUsers: sum('pendingUsers') };
 
     // project metadata: lists, labels, member mapping; people on cards join the project team
     const joined = new Set((project.members || []).map(String));
     const extra = [...ctx.assignees].filter((id) => !joined.has(id));
-    await Project.updateOne({ _id: project._id }, {
-      $set: {
-        'trello.name': board.name, 'trello.url': board.url, 'trello.shortLink': board.shortLink,
-        'trello.lists': board.lists.map((l) => ({ id: l.id, name: l.name })),
-        'trello.labels': board.labels.map((l) => ({ id: l.id, name: l.name || '', color: l.color || '' })),
-        'trello.memberMap': memberMap, 'trello.lastSyncAt': new Date(), 'trello.syncError': null,
-        'trello.syncedUntil': pullStartedAt, ...(mode === 'full' ? { 'trello.lastFullSyncAt': pullStartedAt } : {}),
-      },
-      ...(extra.length ? { $addToSet: { members: { $each: extra } } } : {}),
-    });
+    const set = {
+      'trello.name': board.name, 'trello.url': board.url, 'trello.shortLink': board.shortLink,
+      'trello.lists': board.lists.map((l) => ({ id: l.id, name: l.name })),
+      'trello.labels': board.labels.map((l) => ({ id: l.id, name: l.name || '', color: l.color || '' })),
+      'trello.memberMap': memberMap, 'trello.syncError': null,
+    };
+    let update;
+    if (partial) {
+      // Not finished: keep the totals so far. The "last synced" marks stay as they were, so the next pass looks at the same cards again.
+      set['trello.syncJob'] = { startedAt: jobStart, mode, passes: (job?.passes || 0) + 1, at: new Date(), done, total: cards.length, ...totals };
+      update = { $set: set };
+    } else {
+      Object.assign(set, { 'trello.lastSyncAt': new Date(), 'trello.syncedUntil': pullStartedAt, ...(mode === 'full' ? { 'trello.lastFullSyncAt': pullStartedAt } : {}) });
+      update = { $set: set, $unset: { 'trello.syncJob': '' } };
+    }
+    if (extra.length) update.$addToSet = { members: { $each: extra } };
+    await Project.updateOne({ _id: project._id }, update);
+    if (partial) return { partial: true, progress: { done, total: cards.length }, ...totals };
+
     await audit(userId ? { _id: userId } : null, 'project.trello_sync', 'Project', project,
-      `Synced with Trello: ${result.created} new, ${result.updated} updated, ${result.subtasks} checklist change${result.subtasks === 1 ? '' : 's'}`,
-      { project: project._id, status: 'success', auto, result, startedAt, endedAt: new Date() });
-    return result;
+      `Synced with Trello: ${totals.created} new, ${totals.updated} updated, ${totals.subtasks} checklist change${totals.subtasks === 1 ? '' : 's'}`,
+      { project: project._id, status: 'success', auto, result: totals, startedAt: jobStart, endedAt: new Date() });
+    return totals;
   } catch (e) {
-    if (run.stopped) throw e; // timed out: pullBoardAs already recorded the error and released the lock
-    await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncError': String(e.message).slice(0, 200) } });
+    if (run.stopped) throw e; // timed out: pullBoardAs already recorded the error and released the lock (the job is kept, so the next pass continues)
+    await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncError': String(e.message).slice(0, 200) }, $unset: { 'trello.syncJob': '' } });
     await audit(userId ? { _id: userId } : null, 'project.trello_sync', 'Project', project,
-      `Trello sync failed: ${e.message}`, { project: project._id, status: 'error', auto, startedAt, endedAt: new Date() });
+      `Trello sync failed: ${e.message}`, { project: project._id, status: 'error', auto, startedAt: jobStart, endedAt: new Date() });
     e.syncLogged = true; // already in Sync history: pullBoard must not add it again
     throw e;
   } finally {
@@ -474,8 +529,8 @@ const COMMENT_CONCURRENCY = 6; // still well under Trello's ~100 requests/10s li
  * and the pull keeps running (`pending` settles when it ends; a failure is also kept in trello.syncError). A board too big
  * to import within the proxy's time limit then no longer fails with a 504. Without `waitMs` it waits for the whole pull, as before.
  */
-export const importBoard = (user, input, accountId, { waitMs } = {}) => withTrelloAccount(accountId, () => importBoardAs(user, input, accountId, waitMs));
-async function importBoardAs(user, input, accountId, waitMs) {
+export const importBoard = (user, input, accountId, { waitMs, base } = {}) => withTrelloAccount(accountId, () => importBoardAs(user, input, accountId, waitMs, base));
+async function importBoardAs(user, input, accountId, waitMs, base) {
   const ref = parseBoardRef(input);
   const board = await tGet(`/boards/${ref}`, BOARD_PARAMS);
   if (board.closed) throw bad('That Trello board is archived');
@@ -490,7 +545,7 @@ async function importBoardAs(user, input, accountId, waitMs) {
     },
   });
   await audit(user, 'project.create', 'Project', project, `Imported project "${project.name}" from Trello`, { project: project._id });
-  const pull = pullBoard(project, { userId: user._id });
+  const pull = pullBoard(project, { userId: user._id, base });
   if (waitMs == null) return { project: await Project.findById(project._id), result: await pull };
   let timer;
   const finished = await Promise.race([ // a failure within waitMs is thrown here, exactly as before

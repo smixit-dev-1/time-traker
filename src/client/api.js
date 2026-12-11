@@ -31,7 +31,7 @@ function busyEnd() {
   busy.count = Math.max(0, busy.count - 1);
   if (busy.count === 0) { clearTimeout(busy.timer); if (busy.shown) { busy.shown = false; emit(); } }
 }
-const blocks = (method, path, body) => method !== 'GET' && !QUIET.test(path) && !(body && body.auto === true); // background refreshes (auto: true) never block
+const blocks = (method, path, body) => method !== 'GET' && !QUIET.test(path) && !(body && (body.auto === true || body.quiet === true)); // background refreshes (auto: true) and a multi-pass sync (quiet: true) never block the screen
 const labelFor = (path) => (/^\/trello\/(import|projects)/.test(path) ? 'Syncing with Trello…' : /^\/tasks\/[^/]+\/(comments|attachment|add-to-trello)/.test(path) ? 'Sending to Trello…' : 'Saving…');
 
 async function request(path, { method = 'GET', body } = {}) {

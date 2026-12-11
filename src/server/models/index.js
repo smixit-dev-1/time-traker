@@ -86,6 +86,7 @@ const projectSchema = new Schema(
           lastFullSyncAt: Date, // last time every card was compared (a changes-only pull skips the untouched ones)
           webhookId: String, // Trello webhook that tells us about changes right away (empty = live updates off)
           syncing: Date, // lock so two syncs never run at once
+          syncJob: { type: Schema.Types.Mixed, default: undefined }, // a big sync that is still being worked through in several passes: totals so far + progress
           syncError: String,
         },
         { _id: false },

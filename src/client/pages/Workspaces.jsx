@@ -26,7 +26,7 @@ function WorkspaceRow({ p, accountName, onOpen, onEdit, onDisconnect }) {
       <td><span className="chip" style={{ color: st.color }}>{st.label}</span></td>
       <td>{p.manager?.name || '—'}</td>
       <td className="tnum">{p.members?.length || 0}</td>
-      <td className="small muted">{p.trello ? (p.trello.lastSyncAt ? ago(p.trello.lastSyncAt) : p.trello.syncing ? 'Importing…' : 'Never') : '—'}</td>
+      <td className="small muted">{p.trello ? (p.trello.lastSyncAt ? ago(p.trello.lastSyncAt) : (p.trello.syncing || p.trello.syncJob) ? 'Importing…' : 'Never') : '—'}</td>
       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
         {onDisconnect && p.trello && <button className="btn ghost icon sm" title="Disconnect from Trello" aria-label="Disconnect from Trello" onClick={(e) => { e.stopPropagation(); onDisconnect(); }}><Unlink size={15} /></button>}
         {onEdit && <button className="btn ghost icon sm" title="Edit workspace" aria-label="Edit workspace" onClick={(e) => { e.stopPropagation(); onEdit(); }}><Pencil size={15} /></button>}
