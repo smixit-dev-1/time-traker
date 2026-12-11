@@ -309,23 +309,8 @@ export default function ProjectDetail({ id: idProp, embedded = false, syncTick =
   const linkedBoard = proj.data?.trello?.boardId;
   // the Projects page owns the "Sync now" button; reload this project when it finishes a sync
   useEffect(() => { if (syncTick) { proj.reload(); tasksQ.reload(); } }, [syncTick]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Trello-linked project: pull changes made in Trello when the project is opened (no background repeats — use
-  // "Sync now" for an on-demand pull). The server also skips an auto sync if one ran in the last 30 s.
-  useEffect(() => {
-    if (!linkedBoard) return undefined;
-    let alive = true;
-    const run = async () => {
-      if (document.visibilityState !== 'visible') return;
-      try {
-        const r = await api.post(`/trello/projects/${id}/sync`, { auto: true });
-        const x = r.result || {};
-        if (alive && !x.skipped) { proj.reload(); if (x.created || x.updated || x.subtasks || x.removed) tasksQ.reload(); }
-      } catch { /* shown through the sync status chip */ }
-    };
-    run();
-    return () => { alive = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linkedBoard, id]);
+  // Opening a project does NOT sync with Trello. A sync runs only when the admin / manager clicks "Sync now"
+  // (or, if they turned it on, when Live updates tell us Trello changed).
 
   // A big board's first import keeps running on the server after the import dialog closed: while it does (it holds the sync lock,
   // refreshed every 30 s, and has not finished a sync yet), show it and reload every few seconds so its cards appear as they come in.

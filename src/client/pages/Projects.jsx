@@ -250,7 +250,7 @@ export default function Projects() {
           <div className="row" style={{ gap: 8, alignItems: 'center' }}>
             {cur?.trello && canSync && <button className="btn ghost" onClick={toggleLive} disabled={liveBusy} title={live ? 'Trello changes appear here within seconds. Click to turn off.' : 'Turn on to get Trello changes within seconds, without syncing.'}><Zap size={16} /> Live: {live ? 'On' : 'Off'}</button>}
             {cur?.trello && canSync && <button className="btn ghost" onClick={() => setHistoryOpen(true)}><History size={16} /> Sync history</button>}
-            <button className="btn" onClick={syncNow} disabled={busy || !canSync} title={!cur?.trello ? 'This project is not linked to a Trello board' : !canSync ? 'Only the admin or this project’s manager can sync' : busy ? 'Sync in progress…' : cur.trello.syncError || 'Pulls changes from Trello now. It also refreshes by itself every minute.'}>
+            <button className="btn" onClick={syncNow} disabled={busy || !canSync} title={!cur?.trello ? 'This project is not linked to a Trello board' : !canSync ? 'Only the admin or this project’s manager can sync' : busy ? 'Sync in progress…' : cur.trello.syncError || 'Pulls the latest changes from Trello now.'}>
               <RefreshCw size={16} className={busy ? 'spin' : ''} /> {busy ? 'Syncing…' : 'Sync now'}
             </button>
           </div>
