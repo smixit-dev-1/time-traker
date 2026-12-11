@@ -318,7 +318,7 @@ export default function ProjectDetail({ id: idProp, embedded = false, syncTick =
   const importing = !!(tr && !tr.lastSyncAt && ((tr.syncing && Date.now() - new Date(tr.syncing).getTime() < 75000) || (tr.syncJob?.at && Date.now() - new Date(tr.syncJob.at).getTime() < 90000)));
   useEffect(() => {
     if (!importing) return undefined;
-    const t = setTimeout(() => { proj.reload(); tasksQ.reload(); }, 5000);
+    const t = setTimeout(() => { proj.reload(); tasksQ.reload(); }, 30000);
     return () => clearTimeout(t);
   }, [importing, proj.data]); // eslint-disable-line react-hooks/exhaustive-deps
 

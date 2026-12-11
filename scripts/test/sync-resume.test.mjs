@@ -17,6 +17,7 @@ const cards = Array.from({ length: CARDS }, (_, i) => ({
 let trelloCalls = 0;
 let failCards = false;
 let hangCards = false;
+let badCard = false;
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, opts) => {
   const u = new URL(url);
@@ -26,7 +27,8 @@ globalThis.fetch = async (url, opts) => {
   const p = u.pathname.replace('/1', '');
   if (p === '/boards/board1') return json({ id: 'board1', name: 'Big board', url: 'https://trello.com/b/x', shortLink: 'x', closed: false, lists: [{ id: 'L1', name: 'Backlog' }], labels: [], members: [] });
   if (p === '/boards/board1/cards/all') { if (failCards) return new Response('boom', { status: 500 });
-    if (hangCards) { hangCards = false; await new Promise((r) => setTimeout(r, 6000)); } await new Promise((r) => setTimeout(r, 200)); return json(cards); }
+    if (hangCards) { hangCards = false; await new Promise((r) => setTimeout(r, 6000)); } await new Promise((r) => setTimeout(r, 200)); return json(badCard ? cards.map((c) => (c.id === 'c0007' ? { ...c, due: 'not-a-date' } : c)) : cards); }
+  if (p === '/boards/board1/cards/open') return json(cards.filter((c) => !c.closed).map((c) => ({ id: c.id })));
   if (p === '/boards/board1/actions') return json([]);
   if (/^\/cards\/[^/]+\/actions$/.test(p)) { await new Promise((r) => setTimeout(r, 120)); return json([]); } // one slow request per card: the real bottleneck
   return new Response('nope ' + p, { status: 404 });
@@ -36,6 +38,7 @@ const { connectDb } = await import('../../src/server/db.js');
 const { Project, Task, User, TrelloAccount, AuditEvent } = await import('../../src/server/models/index.js');
 const { seal } = await import('../../src/server/trelloAccounts.js');
 const { pullBoard, jobIsLive, LOCK_STALE_MS } = await import('../../src/server/trelloSync.js');
+const { tGet, withCreds } = await import('../../src/server/trello.js');
 
 let passed = 0;
 const { seal: sealWith, unseal } = { seal, unseal: (await import('../../src/server/trelloAccounts.js')).unseal };
@@ -80,6 +83,8 @@ try {
     assert.equal(rows.length, 1);
     assert.equal(rows[0].meta.status, 'success');
     assert.equal(rows[0].meta.result.created, CARDS);
+    assert.equal(rows[0].meta.result.trelloCards, CARDS, 'proof: every open Trello card counted');
+    assert.equal(rows[0].meta.result.missing, 0, 'proof: none missing');
     assert.ok(new Date(rows[0].meta.endedAt) - new Date(rows[0].meta.startedAt) > 1500, 'started at the first pass, not the last');
   });
 
@@ -130,8 +135,40 @@ try {
     if (keep.jwt) process.env.JWT_SECRET = keep.jwt; else delete process.env.JWT_SECRET;
   });
 
+  await test('requests to Trello take turns (under its 100 per 10 s limit)', async () => {
+    const t0 = Date.now();
+    await withCreds({ key: 'k', token: 'throttle-test-token' }, () => Promise.all(Array.from({ length: 12 }, () => tGet('/boards/board1'))));
+    assert.ok(Date.now() - t0 >= 11 * 115 - 40, `12 requests spread over time, took ${Date.now() - t0} ms`);
+  });
+
+  await test('one card that cannot be saved does not stop the others, and is reported (the full read is not marked done)', async () => {
+    await Task.deleteMany({ project: project._id });
+    await Project.updateOne({ _id: project._id }, { $unset: { 'trello.syncedUntil': '', 'trello.lastFullSyncAt': '', 'trello.syncJob': '' }, $set: { 'trello.syncing': null } });
+    badCard = true;
+    let r;
+    for (let i = 0; i < 30; i += 1) { r = await sync(); if (!r.partial) break; }
+    badCard = false;
+    assert.equal(await Task.countDocuments({ project: project._id }), CARDS - 1, 'all the other cards are in');
+    assert.equal(r.missing, 1);
+    assert.equal(r.failed[0].id, 'c0007');
+    const p = await reload();
+    assert.equal(p.trello.lastFullSyncAt, undefined, 'not marked as fully read');
+    const row = (await AuditEvent.find({ project: project._id, action: 'project.trello_sync', 'meta.status': 'success' }).sort({ createdAt: -1 }))[0];
+    assert.match(row.summary || row.message || JSON.stringify(row), /could not be saved/);
+    const again = await sync(); // the next sync reads everything again and, the card now being fine, completes it
+    for (let i = 0; i < 30 && again.partial; i += 1) await sync();
+    assert.equal(await Task.countDocuments({ project: project._id }), CARDS, 'healed on the next sync');
+  });
+
+  await test('a sync whose rounds make no progress is stopped with a clear error, not left looping', async () => {
+    await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncing': null, 'trello.syncJob': { startedAt: new Date(), mode: 'full', passes: 9, stalls: 6, at: new Date(), done: 5, total: 150 } } });
+    await assert.rejects(() => sync(), /not getting any further/);
+    assert.equal((await reload()).trello.syncJob, undefined);
+  });
+
   await test('a real failure is recorded once and clears the half-done sync', async () => {
     await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncJob': { startedAt: new Date(), mode: 'full', passes: 1, at: new Date(), done: 5, total: 150, created: 5 } } });
+    const errorsBefore = await AuditEvent.countDocuments({ project: project._id, 'meta.status': 'error' });
     failCards = true;
     await assert.rejects(() => sync({ full: true }));
     failCards = false;
@@ -139,7 +176,7 @@ try {
     assert.equal(p.trello.syncJob, undefined);
     assert.equal(p.trello.syncing, null);
     assert.ok(p.trello.syncError);
-    assert.equal(await AuditEvent.countDocuments({ project: project._id, 'meta.status': 'error' }), 1);
+    assert.equal(await AuditEvent.countDocuments({ project: project._id, 'meta.status': 'error' }), errorsBefore + 1, 'recorded exactly once');
   });
 
   console.log(`\n${passed} tests passed`);

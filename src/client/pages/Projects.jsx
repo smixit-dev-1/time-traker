@@ -15,8 +15,9 @@ import { PROJECT_STATUS, fmtDateY, fmtTime, toInputDate } from '../format';
  * or what started the sync (your own click, another tab/device, or the automatic background refresh). While a
  * sync is running, this polls every 30s so the row updates to its real result on its own once it finishes.
  */
-function SyncHistoryModal({ projectId, onClose }) {
+function SyncHistoryModal({ projectId, tick = 0, onClose }) {
   const { data, error, reload } = useFetch(() => api.get(`/trello/projects/${projectId}/sync-log`), [projectId]);
+  useEffect(() => { if (tick) reload(); }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps -- a round of this tab's own sync just ended: same moment as the button
   useEffect(() => {
     if (!data?.running) return undefined;
     const t = setInterval(reload, 30000);
@@ -245,14 +246,16 @@ export default function Projects() {
         }
         waited = 0;
         if (x.partial) { setProgress(x.progress); setSyncTick((n) => n + 1); reload(); continue; }
-        toast.success('Synced with Trello', `${x.created || 0} new, ${x.updated || 0} updated, ${x.subtasks || 0} checklist changes.`);
+        if (x.missing) toast.error('Some tickets could not be saved', `${x.missing} of ${x.trelloCards} Trello cards are missing here. Press Sync now again.`);
+        else toast.success('Synced with Trello', x.trelloCards ? `All ${x.trelloCards} Trello cards are here (${x.created || 0} new, ${x.updated || 0} updated).` : `${x.created || 0} new, ${x.updated || 0} updated, ${x.subtasks || 0} checklist changes.`);
         setSyncTick((n) => n + 1); reload();
         return;
       }
       toast.error('Sync did not finish', 'Press Sync now again to continue.');
     } catch (e) { toast.error('Sync failed', e.message); reload(); } finally { setSyncing(false); setProgress(null); }
   };
-  const prog = progress || (cur?.trello?.syncJob ? { done: cur.trello.syncJob.done, total: cur.trello.syncJob.total } : null);
+  const job = cur?.trello?.syncJob; // the server may be a pass ahead of what this tab last heard: show whichever is further along
+  const prog = progress || job ? { done: Math.max(progress?.done || 0, job?.done || 0), total: progress?.total || job?.total || 0 } : null;
   const [liveBusy, setLiveBusy] = useState(false);
   const live = !!cur?.trello?.webhookId; // Trello tells us about changes right away
   const toggleLive = async () => {
@@ -281,7 +284,7 @@ export default function Projects() {
           </div>
         )}
       </div>
-      {historyOpen && <SyncHistoryModal projectId={sel} onClose={() => setHistoryOpen(false)} />}
+      {historyOpen && <SyncHistoryModal projectId={sel} tick={syncTick} onClose={() => setHistoryOpen(false)} />}
 
       {!data ? <Skeleton h={250} /> : list.length === 0 ? (
         <div className="card"><Empty icon={FolderKanban} title="No projects yet"

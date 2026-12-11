@@ -31,12 +31,25 @@ export const withProjectTrello = (project, fn) => withTrelloAccount(project?.tre
 /** Runs fn with explicit { key, token } credentials (used to test a new account before it is saved). */
 export const withCreds = (creds, fn) => scope.run(creds, fn);
 
+// Trello allows about 100 requests / 10 s per token. A big sync reads one card's history per request, several at once, which went over that
+// limit (429 answers, slow retries, histories silently skipped). Every request now takes its turn: at most ~8 a second per token.
+const nextSlot = new Map(); // token -> earliest time the next request may start
+const GAP_MS = 115;
+async function throttle() {
+  const id = String(activeCreds()?.token || 'env');
+  const now = Date.now();
+  const at = Math.max(now, nextSlot.get(id) || 0);
+  nextSlot.set(id, at + GAP_MS);
+  if (at > now) await new Promise((r) => setTimeout(r, at - now));
+}
+
 async function call(method, path, { params, body } = {}, attempt = 0) {
   if (!trelloConfigured())
     throw new HttpError(400, 'Trello is not configured. Connect a Trello account under Workspaces.', 'TRELLO_NOT_CONFIGURED');
   const url = new URL(BASE + path);
   for (const [k, v] of Object.entries(params || {})) if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
   let res;
+  await throttle();
   try {
     res = await fetch(url, {
       method,
@@ -124,6 +137,19 @@ export function parseBoardRef(input = '') {
 const CARD_FIELDS = 'name,desc,due,dueComplete,closed,idList,idLabels,labels,idMembers,shortUrl,dateLastActivity,pos,idShort';
 
 /** All cards of a board (paged, newest first), with their checklists. */
+/** Only the ids of the open cards of a board (a very light read): used to check that a changes-only sync has not missed a card. */
+export async function fetchOpenCardIds(boardId) {
+  const out = [];
+  let before;
+  for (let page = 0; page < 50; page += 1) {
+    const batch = await tGet(`/boards/${boardId}/cards/open`, { fields: 'id', limit: 1000, before });
+    out.push(...batch.map((c) => c.id));
+    if (batch.length < 1000) break;
+    before = batch.map((c) => c.id).sort()[0];
+  }
+  return out;
+}
+
 export async function fetchAllCards(boardId, { includeClosed = true } = {}) {
   const out = [];
   let before;

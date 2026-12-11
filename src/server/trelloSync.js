@@ -6,7 +6,7 @@
 //          cancelling here does not archive the card.
 // Loop protection: after every push we store the card's new dateLastActivity, so the next pull does not treat our own change as a Trello edit.
 import { Project, Task, User, Comment, TrelloActivity } from './models/index.js';
-import { tGet, tPut, tPost, parseBoardRef, fetchAllCards, fetchChangedCards, trelloConfigured, BOARD_PARAMS, withProjectTrello, withTrelloAccount } from './trello.js';
+import { tGet, tPut, tPost, parseBoardRef, fetchAllCards, fetchChangedCards, fetchOpenCardIds, trelloConfigured, BOARD_PARAMS, withProjectTrello, withTrelloAccount } from './trello.js';
 import { audit, bad, notify, HttpError } from './util.js';
 import { webhookToken } from './trelloLive.js';
 import { after } from 'next/server.js'; // with .js: also loads outside the Next.js bundler (plain Node scripts / tests)
@@ -288,7 +288,8 @@ export async function pullBoard(project, opts = {}) {
 // continues where it stopped (see pullBoardCore). MAX_SYNC_MS is the hard stop if something hangs, still inside the host's limit.
 const PASS_MS = Number(process.env.SYNC_PASS_MS) || 30 * 1000;
 const MAX_SYNC_MS = Number(process.env.SYNC_HARD_MS) || PASS_MS + 20 * 1000; // 50 s: still inside Vercel's 60 s
-const MAX_PASSES = 40; // a sync that needs more passes than this is stuck: fail clearly instead of looping
+const MAX_STALLS = 6; // this many rounds in a row without getting any further = stuck: fail clearly instead of looping forever
+const MAX_PASSES = 300; // absolute safety net
 const BATCH = 12; // cards saved, then their comments read, before the clock is checked again
 const CARD_CONCURRENCY = 6;
 const JOB_FRESH_MS = 15 * 60 * 1000; // a half-done sync older than this is forgotten and starts over
@@ -325,7 +326,7 @@ async function pullBoardAs(project, opts = {}) {
       // This pass ran out of time (a slow Trello or database). Not a failure: everything it saved is kept, so give the lock back and let the
       // next pass carry on. Only after MAX_PASSES such passes is it reported as stuck (see pullBoardCore).
       const old = (await Project.findById(project._id).select('trello.syncJob').catch(() => null))?.trello?.syncJob;
-      const next = { created: 0, updated: 0, subtasks: 0, removed: 0, comments: 0, pendingUsers: 0, mode: 'full', done: 0, total: 0, ...(old || {}), startedAt: old?.startedAt || opts.startedAt, passes: (old?.passes || 0) + 1, at: new Date() };
+      const next = { created: 0, updated: 0, subtasks: 0, removed: 0, comments: 0, pendingUsers: 0, mode: 'full', done: 0, total: 0, ...(old || {}), startedAt: old?.startedAt || opts.startedAt, passes: (old?.passes || 0) + 1, stalls: (old?.stalls || 0) + 1, at: new Date() }; // a round that ran out of time before saving anything is a stall
       await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncing': null, 'trello.syncJob': next } }).catch(() => {});
       return { partial: true, timedOut: true, progress: { done: next.done, total: next.total }, created: next.created, updated: next.updated, subtasks: next.subtasks };
     }
@@ -372,7 +373,7 @@ async function pullBoardCore(project, { userId, auto = false, startedAt, force =
   const jobStart = job ? new Date(job.startedAt) : (startedAt || new Date());
   const result = { created: 0, updated: 0, unchanged: 0, subtasks: 0, removed: 0, comments: 0 };
   try {
-    if (job && (job.passes || 0) >= MAX_PASSES) throw new HttpError(500, 'The sync could not finish after many attempts. Press Sync now to start it again.', 'TRELLO_SYNC_STUCK');
+    if (job && ((job.passes || 0) >= MAX_PASSES || (job.stalls || 0) >= MAX_STALLS)) throw new HttpError(500, 'The sync is not getting any further (Trello or the database is too slow right now). Press Sync now to start it again.', 'TRELLO_SYNC_STUCK');
     const pullStartedAt = new Date(); // taken BEFORE reading Trello: a change made while this pull runs is then picked up by the next one
     const board = await tGet(`/boards/${t.boardId}`, BOARD_PARAMS);
     let mode = 'full';
@@ -380,7 +381,12 @@ async function pullBoardCore(project, { userId, auto = false, startedAt, force =
     const wantFull = job ? job.mode === 'full' : (full || !t.syncedUntil || !t.lastFullSyncAt || Date.now() - new Date(t.lastFullSyncAt).getTime() > FULL_EVERY_MS);
     if (!wantFull) {
       const changed = await fetchChangedCards(t.boardId, new Date(new Date(t.syncedUntil).getTime() - OVERLAP_MS));
-      if (changed.complete) { cards = changed.cards; mode = 'changes'; } // otherwise too many changes to be sure: fall through to a full pull
+      if (changed.complete) {
+        // Safety check: every open card on Trello must already be here. If one is not (an earlier sync missed it), read the whole board.
+        const ids = await fetchOpenCardIds(t.boardId);
+        const have = new Set((await Task.find({ project: project._id, 'trello.kind': 'card', 'trello.cardId': { $in: ids } }).select('trello.cardId').lean()).map((x) => x.trello.cardId));
+        if (ids.every((id) => have.has(id))) { cards = changed.cards; mode = 'changes'; }
+      } // otherwise too many changes to be sure: fall through to a full pull
     }
     if (!cards) cards = await fetchAllCards(t.boardId, { includeClosed: true });
     result.mode = mode;
@@ -471,13 +477,19 @@ async function pullBoardCore(project, { userId, auto = false, startedAt, force =
     // per card, a few at once to stay under Trello's ~100 requests / 10 s limit). The clock is checked between batches.
     let done = 0;
     let partial = false;
+    const failed = []; // cards that could not be saved this round: they never stop the others (reported at the end)
     while (done < cards.length) {
       if (run.stopped) throw new Error('Sync stopped');
       if (Date.now() > passEnds) { partial = true; break; }
       const batch = cards.slice(done, done + BATCH);
       done += batch.length;
       const needComments = [];
-      await pool(batch, CARD_CONCURRENCY, (card) => processCard(card, needComments));
+      await pool(batch, CARD_CONCURRENCY, async (card) => {
+        try { await processCard(card, needComments); } catch (e) {
+          if (run.stopped) throw e;
+          failed.push({ id: card.id, name: String(card.name || '').slice(0, 60), error: String(e.message).slice(0, 120) }); // one bad card must not block the whole board
+        }
+      });
       await pool(needComments, COMMENT_CONCURRENCY, async ([task, card]) => { if (!run.stopped) result.comments += await pullComments(task, card, ctx); });
     }
 
@@ -496,10 +508,21 @@ async function pullBoardCore(project, { userId, auto = false, startedAt, force =
     let update;
     if (partial) {
       // Not finished: keep the totals so far. The "last synced" marks stay as they were, so the next pass looks at the same cards again.
-      set['trello.syncJob'] = { startedAt: jobStart, mode, passes: (job?.passes || 0) + 1, at: new Date(), done, total: cards.length, ...totals };
+      const gotFurther = done > (job?.done || 0) || result.created + result.updated + result.comments > 0;
+      set['trello.syncJob'] = { startedAt: jobStart, mode, passes: (job?.passes || 0) + 1, stalls: gotFurther ? 0 : (job?.stalls || 0) + 1, at: new Date(), done, total: cards.length, ...totals };
+      console.info(`[trello-sync] ${project._id} pass ${(job?.passes || 0) + 1}: ${done}/${cards.length} cards, +${result.created} new, ${result.comments} comments, ${Date.now() - (passEnds - PASS_MS)} ms`); // for the host's logs
       update = { $set: set };
     } else {
-      Object.assign(set, { 'trello.lastSyncAt': new Date(), 'trello.syncedUntil': pullStartedAt, ...(mode === 'full' ? { 'trello.lastFullSyncAt': pullStartedAt } : {}) });
+      // Proof that nothing is missing: after a full read, every open card on Trello must exist here. If some do not (a save failed), the sync
+      // says so, and the full read is NOT marked as done, so the next sync tries again instead of trusting an incomplete copy.
+      if (mode === 'full') {
+        const open = cards.filter((c) => !c.closed);
+        const here = await Task.countDocuments({ project: project._id, 'trello.kind': 'card', 'trello.cardId': { $in: open.map((c) => c.id) } });
+        totals.trelloCards = open.length;
+        totals.missing = Math.max(0, open.length - here);
+        if (failed.length) totals.failed = failed.slice(0, 10);
+      }
+      Object.assign(set, { 'trello.lastSyncAt': new Date(), 'trello.syncedUntil': pullStartedAt, ...(mode === 'full' && !totals.missing ? { 'trello.lastFullSyncAt': pullStartedAt } : {}) });
       update = { $set: set, $unset: { 'trello.syncJob': '' } };
     }
     if (extra.length) update.$addToSet = { members: { $each: extra } };
@@ -507,7 +530,7 @@ async function pullBoardCore(project, { userId, auto = false, startedAt, force =
     if (partial) return { partial: true, progress: { done, total: cards.length }, ...totals };
 
     await audit(userId ? { _id: userId } : null, 'project.trello_sync', 'Project', project,
-      `Synced with Trello: ${totals.created} new, ${totals.updated} updated, ${totals.subtasks} checklist change${totals.subtasks === 1 ? '' : 's'}`,
+      `Synced with Trello: ${totals.created} new, ${totals.updated} updated, ${totals.subtasks} checklist change${totals.subtasks === 1 ? '' : 's'}${totals.trelloCards ? ` · ${totals.trelloCards - totals.missing} of ${totals.trelloCards} cards on Trello are here${totals.missing ? ` (${totals.missing} could not be saved${totals.failed?.[0] ? `, e.g. "${totals.failed[0].name}": ${totals.failed[0].error}` : ''})` : ''}` : ''}`,
       { project: project._id, status: 'success', auto, result: totals, startedAt: jobStart, endedAt: new Date() });
     return totals;
   } catch (e) {
