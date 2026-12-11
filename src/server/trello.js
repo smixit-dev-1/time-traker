@@ -20,7 +20,9 @@ export async function withTrelloAccount(accountId, fn) {
   const creds = await credsOfAccount(accountId);
   if (!creds) {
     const why = credsFailureReason(accountId);
-    throw new HttpError(400, `The Trello account of this project was removed or switched off. Ask the admin to reconnect it.${why ? ` (reason: ${why})` : ''}`, 'TRELLO_ACCOUNT_MISSING');
+    throw new HttpError(400, why === 'decrypt-failed'
+      ? 'The saved Trello key and token of this account cannot be read (the server secret changed). Open Workspaces → Trello accounts → Edit and enter them again. (reason: decrypt-failed)'
+      : `The Trello account of this project was removed or switched off. Ask the admin to reconnect it.${why ? ` (reason: ${why})` : ''}`, 'TRELLO_ACCOUNT_MISSING');
   }
   return scope.run(creds, fn);
 }

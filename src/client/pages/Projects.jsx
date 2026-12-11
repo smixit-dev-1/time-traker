@@ -13,13 +13,13 @@ import { PROJECT_STATUS, fmtDateY, fmtTime, toInputDate } from '../format';
  * "Running" row when one is in progress right now. Both come from the server (`project.trello.syncing`, the
  * actual lock, and the AuditEvent log) — not guessed from the client's own state — so it's correct no matter who
  * or what started the sync (your own click, another tab/device, or the automatic background refresh). While a
- * sync is running, this polls every 5s so the row updates to its real result on its own once it finishes.
+ * sync is running, this polls every 30s so the row updates to its real result on its own once it finishes.
  */
 function SyncHistoryModal({ projectId, onClose }) {
   const { data, error, reload } = useFetch(() => api.get(`/trello/projects/${projectId}/sync-log`), [projectId]);
   useEffect(() => {
     if (!data?.running) return undefined;
-    const t = setInterval(reload, 5000);
+    const t = setInterval(reload, 30000);
     return () => clearInterval(t);
   }, [data?.running, reload]);
   const empty = data && data.events.length === 0 && !data.running;
@@ -219,7 +219,7 @@ export default function Projects() {
   // Only while a sync is actually running (so the button flips back to "Sync now" when it ends); when nothing is running there are no repeated calls.
   useEffect(() => {
     if (!serverSyncing) return undefined;
-    const t = setInterval(() => { if (!document.hidden) reload(); }, 5000);
+    const t = setInterval(() => { if (!document.hidden) reload(); }, 60000);
     return () => clearInterval(t);
   }, [serverSyncing, reload]);
   // A big board cannot be read inside one request (the host stops a request after about a minute), so the server reads it in passes and
@@ -238,10 +238,12 @@ export default function Projects() {
           throw e;
         }
         const x = r.result || {};
-        if (x.skipped === 'busy') { // another pass is still running (or a cut-off one is waiting for its lock to expire)
-          if (++waited > 30) { toast.error('Sync is still running', 'Open Sync history to follow it, or try again in a minute.'); return; }
-          await pause(4000); continue;
+        if (x.skipped === 'busy') { // another pass of this same sync is running (the server hands over between passes by itself): keep waiting for it
+          if (++waited > 80) { toast.error('Sync is taking long', 'It keeps running on the server. Open Sync history to follow it, or press Sync now again later.'); return; }
+          if (waited % 3 === 0) reload(); // shows its progress
+          await pause(8000); continue;
         }
+        waited = 0;
         if (x.partial) { setProgress(x.progress); setSyncTick((n) => n + 1); reload(); continue; }
         toast.success('Synced with Trello', `${x.created || 0} new, ${x.updated || 0} updated, ${x.subtasks || 0} checklist changes.`);
         setSyncTick((n) => n + 1); reload();

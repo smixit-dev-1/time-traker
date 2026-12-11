@@ -6,11 +6,13 @@ import crypto from 'node:crypto';
 import { Project } from './models/index.js';
 import { bad } from './util.js';
 import { tGet, tPost, tDel, withProjectTrello } from './trello.js';
+import { encSecrets } from './trelloAccounts.js';
 
 /** The secret part of a project's webhook address. Derived, not stored, so it never travels to the browser with the project. */
-export const webhookToken = (projectId) =>
-  crypto.createHmac('sha256', String(process.env.TRELLO_ENC_KEY || process.env.JWT_SECRET || 'chronos-dev-secret'))
-    .update(`trello-webhook:${projectId}`).digest('hex').slice(0, 40);
+const tokenFor = (secret, projectId) => crypto.createHmac('sha256', String(secret)).update(`trello-webhook:${projectId}`).digest('hex').slice(0, 40);
+export const webhookToken = (projectId) => tokenFor(encSecrets()[0], projectId);
+/** Every address token that is still valid (webhooks made before a key change keep working). */
+export const webhookTokens = (projectId) => encSecrets().map((s) => tokenFor(s, projectId));
 
 const PRIVATE_HOST = /^https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\]|10\.|192\.168\.)/i;
 

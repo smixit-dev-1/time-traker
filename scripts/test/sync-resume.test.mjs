@@ -6,6 +6,7 @@ import mongoose from 'mongoose';
 process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/smx_tmp_resume_test';
 process.env.TRELLO_ENC_KEY = 'test-key-for-resume-test-0123456789';
 process.env.SYNC_PASS_MS = '1200'; // short passes, so a small fake board needs several
+process.env.SYNC_HARD_MS = '4000';
 delete process.env.PUBLIC_URL;
 
 const CARDS = 150;
@@ -15,6 +16,7 @@ const cards = Array.from({ length: CARDS }, (_, i) => ({
 }));
 let trelloCalls = 0;
 let failCards = false;
+let hangCards = false;
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, opts) => {
   const u = new URL(url);
@@ -23,7 +25,8 @@ globalThis.fetch = async (url, opts) => {
   const json = (x) => new Response(JSON.stringify(x), { status: 200, headers: { 'content-type': 'application/json' } });
   const p = u.pathname.replace('/1', '');
   if (p === '/boards/board1') return json({ id: 'board1', name: 'Big board', url: 'https://trello.com/b/x', shortLink: 'x', closed: false, lists: [{ id: 'L1', name: 'Backlog' }], labels: [], members: [] });
-  if (p === '/boards/board1/cards/all') { if (failCards) return new Response('boom', { status: 500 }); await new Promise((r) => setTimeout(r, 200)); return json(cards); }
+  if (p === '/boards/board1/cards/all') { if (failCards) return new Response('boom', { status: 500 });
+    if (hangCards) { hangCards = false; await new Promise((r) => setTimeout(r, 6000)); } await new Promise((r) => setTimeout(r, 200)); return json(cards); }
   if (p === '/boards/board1/actions') return json([]);
   if (/^\/cards\/[^/]+\/actions$/.test(p)) { await new Promise((r) => setTimeout(r, 120)); return json([]); } // one slow request per card: the real bottleneck
   return new Response('nope ' + p, { status: 404 });
@@ -35,6 +38,7 @@ const { seal } = await import('../../src/server/trelloAccounts.js');
 const { pullBoard, jobIsLive, LOCK_STALE_MS } = await import('../../src/server/trelloSync.js');
 
 let passed = 0;
+const { seal: sealWith, unseal } = { seal, unseal: (await import('../../src/server/trelloAccounts.js')).unseal };
 const test = async (name, fn) => { await fn(); passed += 1; console.log('ok  -', name); };
 
 await connectDb();
@@ -95,6 +99,35 @@ try {
     const r = await sync();
     assert.ok(!r.skipped, 'a lock older than the limit is taken over');
     assert.equal((await reload()).trello.syncing, null);
+  });
+
+  await test('a pass that hangs is a pause, not a failure: the lock is freed and the next pass finishes the job', async () => {
+    hangCards = true;
+    const r = await sync({ full: true });
+    assert.equal(r.partial, true);
+    assert.equal(r.timedOut, true);
+    const mid = await reload();
+    assert.equal(mid.trello.syncing, null, 'lock freed');
+    assert.ok(jobIsLive(mid.trello.syncJob), 'job kept');
+    assert.equal(await AuditEvent.countDocuments({ project: project._id, 'meta.status': 'error' }), 0, 'not reported as a failure');
+    const next = await sync();
+    assert.equal(next.partial, undefined, 'the next pass completes it');
+    assert.equal((await reload()).trello.syncJob, undefined);
+  });
+
+  await test('credentials saved with an older key still open after TRELLO_ENC_KEY is added or changed', async () => {
+    const keep = { enc: process.env.TRELLO_ENC_KEY, jwt: process.env.JWT_SECRET };
+    delete process.env.TRELLO_ENC_KEY; process.env.JWT_SECRET = 'the-old-jwt-secret-of-production-0123456789';
+    const old = sealWith('my-trello-token');
+    process.env.TRELLO_ENC_KEY = 'brand-new-fixed-encryption-key-0123456789';
+    assert.equal(unseal(old), 'my-trello-token', 'sealed before TRELLO_ENC_KEY existed');
+    const fresh = sealWith('another');
+    assert.equal(unseal(fresh), 'another');
+    process.env.TRELLO_ENC_KEY_OLD = 'rotated-away-key-0123456789'; process.env.TRELLO_ENC_KEY = keep.enc || 'x';
+    assert.throws(() => unseal(fresh), 'a key that is not in the list cannot open it');
+    delete process.env.TRELLO_ENC_KEY_OLD;
+    if (keep.enc) process.env.TRELLO_ENC_KEY = keep.enc; else delete process.env.TRELLO_ENC_KEY;
+    if (keep.jwt) process.env.JWT_SECRET = keep.jwt; else delete process.env.JWT_SECRET;
   });
 
   await test('a real failure is recorded once and clears the half-done sync', async () => {

@@ -5,20 +5,33 @@ import { TrelloAccount } from './models/index.js';
 
 export const ENV_ACCOUNT = 'env';
 
-const secret = () => crypto.createHash('sha256').update(String(process.env.TRELLO_ENC_KEY || process.env.JWT_SECRET || 'chronos-dev-secret')).digest();
+/**
+ * Every secret that may have sealed saved credentials, main one first: TRELLO_ENC_KEY, then JWT_SECRET (what the app used before
+ * TRELLO_ENC_KEY existed), then TRELLO_ENC_KEY_OLD (comma separated, for a rotation). New data is always sealed with the first one; opening
+ * tries them all, so adding or changing TRELLO_ENC_KEY never makes the accounts that are already saved unreadable.
+ */
+export const encSecrets = () => [...new Set([process.env.TRELLO_ENC_KEY, process.env.JWT_SECRET, ...String(process.env.TRELLO_ENC_KEY_OLD || '').split(','), 'chronos-dev-secret']
+  .map((x) => String(x || '').trim()).filter(Boolean))];
+const keyOf = (s) => crypto.createHash('sha256').update(String(s)).digest();
 
 /** AES-256-GCM: "iv.tag.data" (base64). */
 export function seal(text) {
   const iv = crypto.randomBytes(12);
-  const c = crypto.createCipheriv('aes-256-gcm', secret(), iv);
+  const c = crypto.createCipheriv('aes-256-gcm', keyOf(encSecrets()[0]), iv);
   const data = Buffer.concat([c.update(String(text), 'utf8'), c.final()]);
   return [iv, c.getAuthTag(), data].map((b) => b.toString('base64')).join('.');
 }
 export function unseal(sealed) {
   const [iv, tag, data] = String(sealed).split('.').map((x) => Buffer.from(x, 'base64'));
-  const d = crypto.createDecipheriv('aes-256-gcm', secret(), iv);
-  d.setAuthTag(tag);
-  return Buffer.concat([d.update(data), d.final()]).toString('utf8');
+  let last;
+  for (const s of encSecrets()) {
+    try {
+      const d = crypto.createDecipheriv('aes-256-gcm', keyOf(s), iv);
+      d.setAuthTag(tag);
+      return Buffer.concat([d.update(data), d.final()]).toString('utf8');
+    } catch (e) { last = e; } // wrong key: try the next one
+  }
+  throw last;
 }
 
 export const envCreds = () => null; // kept so callers stay simple: there is no .env account any more

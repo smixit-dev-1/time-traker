@@ -286,10 +286,10 @@ export async function pullBoard(project, opts = {}) {
 // the lock is released, the error is recorded, and the request ends. It only touches the lock/error fields of the project.
 // One request may only run ~60 s on Vercel, so a pull works in PASSES: each runs for about PASS_MS, saves its progress and stops cleanly; the next one
 // continues where it stopped (see pullBoardCore). MAX_SYNC_MS is the hard stop if something hangs, still inside the host's limit.
-const PASS_MS = Number(process.env.SYNC_PASS_MS) || 40 * 1000;
-const MAX_SYNC_MS = PASS_MS + 15 * 1000;
+const PASS_MS = Number(process.env.SYNC_PASS_MS) || 30 * 1000;
+const MAX_SYNC_MS = Number(process.env.SYNC_HARD_MS) || PASS_MS + 20 * 1000; // 50 s: still inside Vercel's 60 s
 const MAX_PASSES = 40; // a sync that needs more passes than this is stuck: fail clearly instead of looping
-const BATCH = 24; // cards saved, then their comments read, before the clock is checked again
+const BATCH = 12; // cards saved, then their comments read, before the clock is checked again
 const CARD_CONCURRENCY = 6;
 const JOB_FRESH_MS = 15 * 60 * 1000; // a half-done sync older than this is forgotten and starts over
 /** A lock older than this is treated as a crashed run (a healthy one refreshes it every 30 s; the host kills a request after ~60 s). */
@@ -322,9 +322,12 @@ async function pullBoardAs(project, opts = {}) {
     return await Promise.race([pullBoardCore(project, opts, run), deadline]);
   } catch (e) {
     if (run.stopped && run.locked) {
-      await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncing': null, 'trello.syncError': e.message } }).catch(() => {});
-      await audit(opts.userId ? { _id: opts.userId } : null, 'project.trello_sync', 'Project', project, `Trello sync failed: ${e.message}`, { project: project._id, status: 'error', auto: !!opts.auto, startedAt: opts.startedAt, endedAt: new Date() }).catch(() => {});
-      e.syncLogged = true;
+      // This pass ran out of time (a slow Trello or database). Not a failure: everything it saved is kept, so give the lock back and let the
+      // next pass carry on. Only after MAX_PASSES such passes is it reported as stuck (see pullBoardCore).
+      const old = (await Project.findById(project._id).select('trello.syncJob').catch(() => null))?.trello?.syncJob;
+      const next = { created: 0, updated: 0, subtasks: 0, removed: 0, comments: 0, pendingUsers: 0, mode: 'full', done: 0, total: 0, ...(old || {}), startedAt: old?.startedAt || opts.startedAt, passes: (old?.passes || 0) + 1, at: new Date() };
+      await Project.updateOne({ _id: project._id }, { $set: { 'trello.syncing': null, 'trello.syncJob': next } }).catch(() => {});
+      return { partial: true, timedOut: true, progress: { done: next.done, total: next.total }, created: next.created, updated: next.updated, subtasks: next.subtasks };
     }
     throw e;
   } finally {

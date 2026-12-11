@@ -5,7 +5,7 @@ import { after } from 'next/server.js'; // with .js: also loads outside the Next
 import { Router } from '../router.js';
 import { Project } from '../models/index.js';
 import { pullBoard, jobIsLive } from '../trelloSync.js';
-import { webhookToken } from '../trelloLive.js';
+import { webhookTokens } from '../trelloLive.js';
 
 export const trelloWebhook = Router();
 
@@ -46,7 +46,7 @@ function refresh(projectId, base) {
 
 trelloWebhook.post('/:projectId/:token', async (req, res) => {
   const { projectId, token } = req.params;
-  if (!/^[a-f0-9]{24}$/i.test(projectId) || !same(token, webhookToken(projectId))) { res.status(404).json({ error: 'Not found' }); return; }
+  if (!/^[a-f0-9]{24}$/i.test(projectId) || !webhookTokens(projectId).some((t) => same(token, t))) { res.status(404).json({ error: 'Not found' }); return; }
   const project = await Project.findById(projectId).select('trello.webhookId trello.syncJob');
   res.status(200).json({ ok: true });
   // Also the way a big sync hands over to its next pass (see trelloSync.js continueInBackground): same secret address, no login.
