@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Download, FolderKanban, KeyRound, Pencil, Plus, Search, Users } from 'lucide-react';
+import { Download, FolderKanban, KeyRound, Pencil, Plus, Search, Unlink, Users } from 'lucide-react';
 import { api } from '../api';
-import { useAuth, useTimer } from '../context';
+import { useAuth, useConfirm, useTimer, useToast } from '../context';
 import { Empty, ErrorState, Modal, Select, Skeleton, useFetch } from '../ui';
 import { PROJECT_STATUS, ago } from '../format';
 import { ProjectFormModal, rememberProject } from './Projects';
@@ -10,7 +10,7 @@ import { InfoTip, TRELLO_ACCOUNTS_INFO, TrelloAccountsCard, TrelloImportModal } 
 
 const FILTERS = { all: 'All', trello: 'Trello', internal: 'Internal only' };
 
-function WorkspaceRow({ p, accountName, onOpen, onEdit }) {
+function WorkspaceRow({ p, accountName, onOpen, onEdit, onDisconnect }) {
   const st = PROJECT_STATUS[p.status] || PROJECT_STATUS.active;
   return (
     <tr className="click" onClick={onOpen}>
@@ -27,7 +27,10 @@ function WorkspaceRow({ p, accountName, onOpen, onEdit }) {
       <td>{p.manager?.name || '—'}</td>
       <td className="tnum">{p.members?.length || 0}</td>
       <td className="small muted">{p.trello ? (p.trello.lastSyncAt ? ago(p.trello.lastSyncAt) : p.trello.syncing ? 'Importing…' : 'Never') : '—'}</td>
-      <td style={{ textAlign: 'right' }}>{onEdit && <button className="btn ghost icon sm" title="Edit workspace" aria-label="Edit workspace" onClick={(e) => { e.stopPropagation(); onEdit(); }}><Pencil size={15} /></button>}</td>
+      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+        {onDisconnect && p.trello && <button className="btn ghost icon sm" title="Disconnect from Trello" aria-label="Disconnect from Trello" onClick={(e) => { e.stopPropagation(); onDisconnect(); }}><Unlink size={15} /></button>}
+        {onEdit && <button className="btn ghost icon sm" title="Edit workspace" aria-label="Edit workspace" onClick={(e) => { e.stopPropagation(); onEdit(); }}><Pencil size={15} /></button>}
+      </td>
     </tr>
   );
 }
@@ -45,6 +48,20 @@ export default function Workspaces() {
   const [filter, setFilter] = useState('all');
   const [acct, setAcct] = useState(''); // '' = every Trello account
   const [modal, setModal] = useState(null); // 'new' | 'import' | 'accounts'
+  const toast = useToast();
+  const confirm = useConfirm();
+  const disconnect = async (p) => {
+    if (!(await confirm({
+      title: `Disconnect “${p.name}” from Trello?`,
+      message: 'It stays here with all its tasks, comments and history, but stops syncing. Nothing is changed or deleted in Trello. The board then shows the normal status columns.',
+      confirmLabel: 'Disconnect',
+    }))) return;
+    try {
+      const r = await api.post(`/trello/projects/${p.id}/disconnect`, {});
+      toast.success('Disconnected from Trello', r.webhookRemoved === false ? 'Live updates could not be removed in Trello; they stay inactive here.' : undefined);
+      reload(); accounts.reload();
+    } catch (e) { toast.error('Could not disconnect', e.message); }
+  };
 
   const names = useMemo(() => new Map((accounts.data || []).map((a) => [a.id, a.name])), [accounts.data]);
   const list = useMemo(() => (data || [])
@@ -80,7 +97,7 @@ export default function Workspaces() {
       ) : (
         <div className="card" style={{ padding: 8 }}><div className="table-wrap"><table className="table">
           <thead><tr><th>Workspace</th><th>Type</th><th>Trello account</th><th>Status</th><th>Manager</th><th>People</th><th>Last sync</th><th /></tr></thead>
-          <tbody>{list.map((p) => <WorkspaceRow key={p.id} p={p} accountName={p.trello ? names.get(p.trello.accountId || 'env') : ''} onOpen={() => openWorkspace(p.id)} onEdit={(can.owner || p.manager?.id === user?.id) ? () => setEditing(p) : null} />)}</tbody>
+          <tbody>{list.map((p) => <WorkspaceRow key={p.id} p={p} accountName={p.trello ? names.get(p.trello.accountId || 'env') : ''} onOpen={() => openWorkspace(p.id)} onEdit={(can.owner || p.manager?.id === user?.id) ? () => setEditing(p) : null} onDisconnect={p.trello && (can.owner || p.manager?.id === user?.id) ? () => disconnect(p) : null} />)}</tbody>
         </table></div></div>
       )}
 

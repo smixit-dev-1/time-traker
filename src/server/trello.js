@@ -138,6 +138,46 @@ export async function fetchAllCards(boardId, { includeClosed = true } = {}) {
   return out;
 }
 
+/**
+ * Only the cards that changed on a board since `since`: reads the board's recent actions (read-only), collects the cards they touched
+ * and loads just those cards. Far fewer requests than fetchAllCards on a big board.
+ * Returns { cards, complete }. complete = false means "too many changes to be sure" (or a card could not be read): the caller
+ * must do a full pull instead. `get` is only injectable so the logic can be tested without Trello.
+ */
+export async function fetchChangedCards(boardId, since, { get = tGet, maxPages = 5, concurrency = 6 } = {}) {
+  const ids = new Set();
+  let before;
+  let complete = false;
+  for (let page = 0; page < maxPages; page += 1) {
+    const actions = await get(`/boards/${boardId}/actions`, { filter: 'all', fields: 'type,date,data', limit: 1000, since: since.toISOString(), before });
+    for (const a of actions) if (a?.data?.card?.id) ids.add(a.data.card.id);
+    if (actions.length < 1000) { complete = true; break; }
+    before = actions[actions.length - 1].id; // Trello returns newest first: continue with older ones
+  }
+  if (!complete) return { cards: [], complete: false };
+
+  const list = [...ids];
+  const cards = [];
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (next < list.length && !failed) {
+      const id = list[next++];
+      try {
+        const card = await get(`/cards/${id}`, {
+          fields: `${CARD_FIELDS},idBoard`, checklists: 'all', checklist_fields: 'name',
+          attachments: 'true', attachment_fields: 'name,url,previews,date,bytes,mimeType',
+        });
+        if (card && card.idBoard === boardId) cards.push(card); // a card moved to another board is not ours any more
+      } catch (e) {
+        if (e.code !== 'TRELLO_NOT_FOUND') failed = true; // deleted card: nothing to read. Anything else: be safe, ask for a full pull
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, list.length) }, worker));
+  return { cards, complete: !failed };
+}
+
 /** Creates a new list on a Trello board, appended at the end. */
 export const tCreateList = (boardId, name) => tPost('/lists', { idBoard: boardId, name, pos: 'bottom' });
 

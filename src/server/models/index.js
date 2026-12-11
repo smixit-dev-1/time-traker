@@ -82,6 +82,9 @@ const projectSchema = new Schema(
           labels: [{ _id: false, id: String, name: String, color: String }],
           memberMap: [{ _id: false, trelloId: String, userId: ref('User') }], // Trello member <-> Chronos user
           lastSyncAt: Date,
+          syncedUntil: Date, // when the last successful pull STARTED: the next "changes only" pull asks Trello for everything after this
+          lastFullSyncAt: Date, // last time every card was compared (a changes-only pull skips the untouched ones)
+          webhookId: String, // Trello webhook that tells us about changes right away (empty = live updates off)
           syncing: Date, // lock so two syncs never run at once
           syncError: String,
         },

@@ -4,6 +4,7 @@ import { Project, TrelloAccount, AuditEvent } from '../models/index.js';
 import { authenticate, requireRole, notFound, forbidden, bad, audit, canViewProject, isProjectManager } from '../util.js';
 import { tGet, trelloConfigured, tFetchFile, tCreateList, withProjectTrello, withTrelloAccount, withCreds } from '../trello.js';
 import { importBoard, pullBoard } from '../trelloSync.js';
+import { enableLive, disableLive, removeWebhookQuietly } from '../trelloLive.js';
 import { ENV_ACCOUNT, allCreds, envConfigured, forgetCreds, seal } from '../trelloAccounts.js';
 
 export const trello = Router();
@@ -203,9 +204,52 @@ trello.post('/projects/:id/sync', async (req, res) => {
   if (!project.trello?.boardId) throw bad('This project is not linked to Trello');
   const auto = !!req.body?.auto;
   if (!auto && !isProjectManager(req.user, project)) throw forbidden('Only the project manager can sync manually');
-  const result = await pullBoard(project, { userId: req.user._id, auto });
+  const result = await pullBoard(project, { userId: req.user._id, auto, full: !auto && !!req.body?.full }); // full: true = compare every card (slow), only on request
   const fresh = await Project.findById(project._id).select('trello.lastSyncAt trello.syncError');
   res.json({ result, lastSyncAt: fresh.trello.lastSyncAt, syncError: fresh.trello.syncError || null });
+});
+
+// Live updates on/off for a project: a Trello webhook that tells us about changes right away. Off by default; the only thing
+// it creates or removes in Trello is this app's own webhook on the board.
+const publicBase = (req) => process.env.PUBLIC_URL
+  || `${String(req.headers['x-forwarded-proto'] || 'https').split(',')[0]}://${String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0]}`;
+trello.post('/projects/:id/live', async (req, res) => {
+  const project = await Project.findById(req.params.id);
+  if (!project || !canViewProject(req.user, project)) throw notFound('Project not found');
+  if (!project.trello?.boardId) throw bad('This project is not linked to Trello');
+  if (!isProjectManager(req.user, project)) throw forbidden('Only the admin or this project’s manager can change live updates');
+  const enabled = !!req.body?.enabled;
+  if (enabled) await enableLive(project, publicBase(req)); else await disableLive(project);
+  await audit(req.user, 'project.trello_live', 'Project', project, enabled ? 'Turned on live Trello updates' : 'Turned off live Trello updates', { project: project._id });
+  res.json({ enabled });
+});
+
+// Disconnect a workspace from Trello: it stays here with every task, comment and history entry, but stops syncing.
+// Nothing is changed or deleted on the Trello board; the only thing removed there is this app's own live-updates webhook (if it was on).
+trello.post('/projects/:id/disconnect', async (req, res) => {
+  const project = await Project.findById(req.params.id);
+  if (!project || !canViewProject(req.user, project)) throw notFound('Project not found');
+  if (!project.trello?.boardId) throw bad('This project is not linked to Trello');
+  if (!isProjectManager(req.user, project)) throw forbidden('Only the admin or this project’s manager can disconnect it from Trello');
+  // take the sync lock first, so a sync cannot start (or be running) while the link is being removed
+  const locked = await Project.findOneAndUpdate(
+    { _id: project._id, 'trello.boardId': { $ne: null }, $or: [{ 'trello.syncing': null }, { 'trello.syncing': { $lt: new Date(Date.now() - 120000) } }] },
+    { $set: { 'trello.syncing': new Date() } },
+    { returnDocument: 'after' },
+  );
+  if (!locked) throw bad('A sync is running right now. Try again in a minute.');
+  try {
+    const webhookRemoved = await removeWebhookQuietly(locked);
+    // the board's labels become the project's own labels, so tasks keep theirs
+    const labels = (locked.trello.labels || []).map((l) => ({ id: l.id, name: l.name, color: l.color }));
+    await Project.updateOne({ _id: project._id }, { $set: { labels }, $unset: { trello: '' } });
+    await audit(req.user, 'project.trello_disconnect', 'Project', project,
+      `Disconnected "${project.name}" from Trello${locked.trello.name ? ` board "${locked.trello.name}"` : ''}. Everything stays here; nothing was changed in Trello.`, { project: project._id, webhookRemoved });
+    res.json({ ok: true, webhookRemoved });
+  } catch (e) {
+    await Project.updateOne({ _id: project._id, 'trello.boardId': { $ne: null } }, { $set: { 'trello.syncing': null } }).catch(() => {}); // still linked: give the lock back
+    throw e;
+  }
 });
 
 // Past sync runs for this project (time + status), newest first, plus whether one is running right now — read

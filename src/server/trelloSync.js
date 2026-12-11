@@ -6,7 +6,7 @@
 //          cancelling here does not archive the card.
 // Loop protection: after every push we store the card's new dateLastActivity, so the next pull does not treat our own change as a Trello edit.
 import { Project, Task, User, Comment, TrelloActivity } from './models/index.js';
-import { tGet, tPut, tPost, parseBoardRef, fetchAllCards, trelloConfigured, BOARD_PARAMS, withProjectTrello, withTrelloAccount } from './trello.js';
+import { tGet, tPut, tPost, parseBoardRef, fetchAllCards, fetchChangedCards, trelloConfigured, BOARD_PARAMS, withProjectTrello, withTrelloAccount } from './trello.js';
 import { audit, bad, notify, HttpError } from './util.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
@@ -281,6 +281,10 @@ export async function pullBoard(project, opts = {}) {
 // "Syncing…" for hours and every automatic refresh was skipped as "busy". After this long the run is given up on:
 // the lock is released, the error is recorded, and the request ends. It only touches the lock/error fields of the project.
 const MAX_SYNC_MS = 10 * 60 * 1000;
+// A normal pull only looks at the cards Trello says changed since the last pull started ("changes only": seconds, not minutes, on a big board).
+// Every FULL_EVERY_MS (or when asked with { full: true }, or when there is no earlier pull to continue from) every card is compared, as before.
+const FULL_EVERY_MS = 12 * 60 * 60 * 1000;
+const OVERLAP_MS = 2 * 60 * 1000; // ask a little further back than the last pull, so a clock difference can never hide a change
 async function pullBoardAs(project, opts = {}) {
   const run = { stopped: false, locked: false };
   let timer;
@@ -300,10 +304,10 @@ async function pullBoardAs(project, opts = {}) {
     clearTimeout(timer);
   }
 }
-async function pullBoardCore(project, { userId, auto = false, startedAt } = {}, run) {
+async function pullBoardCore(project, { userId, auto = false, startedAt, force = false, full = false } = {}, run) {
   const t = project.trello;
   if (!t?.boardId) throw bad('This project is not linked to a Trello board');
-  if (auto && t.lastSyncAt && Date.now() - new Date(t.lastSyncAt).getTime() < 30000) return { skipped: 'recent' };
+  if (auto && !force && t.lastSyncAt && Date.now() - new Date(t.lastSyncAt).getTime() < 30000) return { skipped: 'recent' };
 
   // atomic lock: never run two syncs of the same project at once (a crashed run expires after 2 minutes)
   const locked = await Project.findOneAndUpdate(
@@ -323,8 +327,17 @@ async function pullBoardCore(project, { userId, auto = false, startedAt } = {}, 
   const result = { created: 0, updated: 0, unchanged: 0, subtasks: 0, removed: 0 };
   const needComments = []; // [task, card] pairs whose Trello comments/history are read after the cards loop, a few at a time
   try {
+    const pullStartedAt = new Date(); // taken BEFORE reading Trello: a change made while this pull runs is then picked up by the next one
     const board = await tGet(`/boards/${t.boardId}`, BOARD_PARAMS);
-    const cards = await fetchAllCards(t.boardId, { includeClosed: true });
+    let mode = 'full';
+    let cards;
+    const wantFull = full || !t.syncedUntil || !t.lastFullSyncAt || Date.now() - new Date(t.lastFullSyncAt).getTime() > FULL_EVERY_MS;
+    if (!wantFull) {
+      const changed = await fetchChangedCards(t.boardId, new Date(new Date(t.syncedUntil).getTime() - OVERLAP_MS));
+      if (changed.complete) { cards = changed.cards; mode = 'changes'; } // otherwise too many changes to be sure: fall through to a full pull
+    }
+    if (!cards) cards = await fetchAllCards(t.boardId, { includeClosed: true });
+    result.mode = mode;
     let memberMap = await matchMembers(board.members);
     // Remember which Trello member each matched person is, and drop any old "needs a login" placeholder made for the same Trello member.
     for (const m of memberMap) {
@@ -339,7 +352,7 @@ async function pullBoardCore(project, { userId, auto = false, startedAt } = {}, 
       assignees: new Set(),
     };
 
-    const existing = await Task.find({ project: project._id, 'trello.kind': 'card' });
+    const existing = await Task.find({ project: project._id, 'trello.kind': 'card', ...(mode === 'changes' ? { 'trello.cardId': { $in: cards.map((c) => c.id) } } : {}) });
     const byCard = new Map(existing.filter((x) => x.trello.kind === 'card').map((x) => [x.trello.cardId, x]));
 
     for (const card of cards) {
@@ -431,6 +444,7 @@ async function pullBoardCore(project, { userId, auto = false, startedAt } = {}, 
         'trello.lists': board.lists.map((l) => ({ id: l.id, name: l.name })),
         'trello.labels': board.labels.map((l) => ({ id: l.id, name: l.name || '', color: l.color || '' })),
         'trello.memberMap': memberMap, 'trello.lastSyncAt': new Date(), 'trello.syncError': null,
+        'trello.syncedUntil': pullStartedAt, ...(mode === 'full' ? { 'trello.lastFullSyncAt': pullStartedAt } : {}),
       },
       ...(extra.length ? { $addToSet: { members: { $each: extra } } } : {}),
     });

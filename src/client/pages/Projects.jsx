@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Plus, FolderKanban, RefreshCw, History, Search, ChevronDown } from 'lucide-react';
+import { Plus, FolderKanban, RefreshCw, History, Search, ChevronDown, Zap } from 'lucide-react';
 import ProjectDetail from './ProjectDetail';
 import { api } from '../api';
 import { PeoplePicker } from '../components';
@@ -228,6 +228,16 @@ export default function Projects() {
       setSyncTick((n) => n + 1); reload();
     } catch (e) { toast.error('Sync failed', e.message); } finally { setSyncing(false); }
   };
+  const [liveBusy, setLiveBusy] = useState(false);
+  const live = !!cur?.trello?.webhookId; // Trello tells us about changes right away
+  const toggleLive = async () => {
+    setLiveBusy(true);
+    try {
+      await api.post(`/trello/projects/${sel}/live`, { enabled: !live });
+      toast.success(live ? 'Live updates off' : 'Live updates on', live ? undefined : 'Trello changes now appear here within seconds.');
+      reload();
+    } catch (e) { toast.error('Could not change live updates', e.message); } finally { setLiveBusy(false); }
+  };
   const choose = (id) => { setPicked(id); try { localStorage.setItem(LAST, id); } catch { /* private mode */ } };
 
   if (error && !data) return <div className="page"><ErrorState error={error} retry={reload} /></div>;
@@ -238,6 +248,7 @@ export default function Projects() {
         {data && list.length > 0 && <div style={{ flex: '1 1 260px', minWidth: 220, maxWidth: 520 }}><ProjectPicker projects={list} selected={sel} onPick={choose} /></div>}
         {can.manage && (
           <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+            {cur?.trello && canSync && <button className="btn ghost" onClick={toggleLive} disabled={liveBusy} title={live ? 'Trello changes appear here within seconds. Click to turn off.' : 'Turn on to get Trello changes within seconds, without syncing.'}><Zap size={16} /> Live: {live ? 'On' : 'Off'}</button>}
             {cur?.trello && canSync && <button className="btn ghost" onClick={() => setHistoryOpen(true)}><History size={16} /> Sync history</button>}
             <button className="btn" onClick={syncNow} disabled={busy || !canSync} title={!cur?.trello ? 'This project is not linked to a Trello board' : !canSync ? 'Only the admin or this project’s manager can sync' : busy ? 'Sync in progress…' : cur.trello.syncError || 'Pulls changes from Trello now. It also refreshes by itself every minute.'}>
               <RefreshCw size={16} className={busy ? 'spin' : ''} /> {busy ? 'Syncing…' : 'Sync now'}
